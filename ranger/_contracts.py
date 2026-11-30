@@ -55,6 +55,21 @@ def _write_prompt(task: str, out) -> str:
     )
 
 
+def _plan_prompt(goal: str) -> str:
+    return (
+        f"Produce an implementation plan for this goal in the current "
+        f"directory: {goal}\n"
+        "Contract: reading and analysis only — do NOT modify, create, "
+        "or delete any file. First inspect the relevant code and "
+        "configuration. Reply with a numbered plan (1., 2., 3., ...) "
+        "where every step references the concrete files to touch and "
+        "the commands to run. No preamble before the first numbered "
+        "step. End the reply with exactly one line starting "
+        "'Riskiest assumption:' stating the single riskiest assumption "
+        "the plan makes."
+    )
+
+
 def _search_prompt(goal: str) -> str:
     return (
         f"Search this codebase to answer: {goal}\n"

@@ -13,6 +13,7 @@ from ._util import (RangerError, RangerTimeout, RangerHarnessError,
 from ._contracts import (_ASYNC_TWIN_METHODS,
                          _do_prompt, _edit_prompt, _write_prompt,
                          _search_prompt, _check_prompt,
+         _plan_prompt,
                          _extract_prompt, _parse_extract_answer,
                          _parse_check_verdict)
 
@@ -421,19 +422,7 @@ class CommandsMixin:
         files and commands) ending with the single riskiest assumption.
         A dialogue command — the exchange is recorded into `agent.context`.
         """
-        prompt = (
-            f"Produce an implementation plan for this goal in the current "
-            f"directory: {goal}\n"
-            "Contract: reading and analysis only — do NOT modify, create, "
-            "or delete any file. First inspect the relevant code and "
-            "configuration. Reply with a numbered plan (1., 2., 3., ...) "
-            "where every step references the concrete files to touch and "
-            "the commands to run. No preamble before the first numbered "
-            "step. End the reply with exactly one line starting "
-            "'Riskiest assumption:' stating the single riskiest assumption "
-            "the plan makes."
-        )
-        return self._run(prompt, label="plan", **ov)
+        return self._run(_plan_prompt(goal), label="plan", **ov)
 
     def search(self, goal: str, **ov) -> str:
         """Search the working directory and report where/what matches.

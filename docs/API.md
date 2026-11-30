@@ -711,6 +711,39 @@ methods remain the primary API.
   YES/NO verdict grammar is the shared parser, not a copy, and the
   `evidence=True` option shapes the return exactly like `check()`'s
   (one shared return-shaping helper)
+- `until_async(goal, max_iter=5, gate_cmd=None, condition=None,
+  rollback_on_fail=False, token_budget=None, **ov) -> dict` — the loop
+  primitive as an awaitable twin: every round awaits `ask_async` +
+  `do_async`, and the `condition`/`check`-fallback verdicts ride
+  `check_async`. Same result dicts, same honesty rules (vacuous-green
+  pre-check, `budget_exhausted`, `rollback_on_fail`), byte for byte
+- `resolve_async(goal, max_iter=3, gate_cmd=None, condition=None,
+  rollback_on_fail=False, token_budget=None, **ov) -> dict` — the
+  resolver twin: one awaited `plan` (same frozen
+  `_plan_prompt` template through `_run_async`), then bounded awaited
+  do→verdict rounds. Same `ALREADY_GREEN | PASS | FAILED` contract
+
+The loop twins reuse the ONE bounded skeleton that drives the sync
+loops, so rounds counting, budget guarding and interrupt honesty are
+defined in a single place (a twin can never fork them, law 1). The
+`gate_cmd` verdict keeps the **blocking subprocess seam** exactly as
+the sync path runs it — the same inline-blocking parity `do_async` /
+`check_async` apply to their own sync post-check helpers; no thread
+executor, no second gate transport. Cancellation story, documented and
+pinned: the sync loops raise `KeyboardInterrupt` carrying the partial
+state; an awaited `until_async`/`resolve_async` cancelled via
+`asyncio.CancelledError` (the asyncio world's interrupt) surfaces as
+that SAME `KeyboardInterrupt` with the SAME payload note — nothing
+claimed complete, the rounds already paid for (steps, plan, last
+verdict) survive in the message.
+
+```python
+result = asyncio.run(agent.until_async(
+    "make the parser tests pass", gate_cmd="python -m pytest -q tests/test_parser.py",
+    max_iter=3, token_budget=20_000))
+if not result["achieved"]:
+    print(result["last_gate"]["output"])   # the diagnosis, sync or async
+```
 
 Behavioral contract, pinned by mocked tests: per-call `retries` honored
 (transport-class only), timeouts raise `RangerTimeout` and kill the

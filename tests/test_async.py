@@ -566,7 +566,363 @@ class TestTwinsDoNotForkControlFlow:
 # --------------------------------------------------------------------- #
 # costs ledger on the async path (issue #6, shared with the sync path)
 
+# --------------------------------------------------------------------- #
+# async loop twins: until_async / resolve_async (issue #19)
+
+class TestUntilAsyncTwin:
+    """Same result dicts, same economics as until() — the rounds ride
+    ask_async/do_async while the gate_cmd stays the BLOCKING sync
+    seam (patched Ranger.gate), pinned here so the twin can never
+    fork the loop contracts (laws 1/3)."""
+
+    def _twins(self, agent):
+        """(ask, do) ASYNC side effects sharing the sync mocks' shape."""
+        async def _ask(prompt, **kw):
+            return "a step"
+
+        async def _do(goal, **ov):
+            return f"did {goal}"
+        return _ask, _do
+
+    def test_green_result_dict_matches_sync_byte_for_byte(self):
+        agent = Ranger()
+        sync_agent = Ranger()
+        # both loops: one red pre-check, one red round, one green round
+        gates = iter([False, False, True])
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: next(gates)), \
+             mock.patch.object(Ranger, "ask",
+                               side_effect=lambda p, **kw: "a step"), \
+             mock.patch.object(Ranger, "do",
+                               side_effect=lambda p, **kw: f"did {p}"):
+            sync_res = sync_agent.until("make tests green", max_iter=5,
+                                        gate_cmd="true")
+        gates = iter([False, False, True])
+        _ask, _do = self._twins(agent)
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: next(gates)), \
+             mock.patch.object(Ranger, "ask_async", side_effect=_ask), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do):
+            async_res = run(agent.until_async("make tests green", max_iter=5,
+                                              gate_cmd="true"))
+        assert async_res == sync_res
+        assert set(async_res) == {"achieved", "iterations", "steps",
+                                 "report", "last_gate"}
+        assert async_res["iterations"] == 2
+
+    def test_red_result_dict_matches_sync_byte_for_byte(self):
+        agent = Ranger()
+        with mock.patch.object(Ranger, "check",
+                               side_effect=lambda c, **ov: False), \
+             mock.patch.object(Ranger, "ask",
+                               side_effect=lambda p, **kw: "a step"), \
+             mock.patch.object(Ranger, "do",
+                               side_effect=lambda p, **kw: f"did {p}"):
+            sync_res = agent.until("impossible goal", max_iter=2)
+        async def _ask(prompt, **kw):
+            return "a step"
+
+        async def _do(goal, **ov):
+            return f"did {goal}"
+
+        async def _check(condition, **ov):
+            return False
+        with mock.patch.object(Ranger, "check_async", side_effect=_check), \
+             mock.patch.object(Ranger, "ask_async", side_effect=_ask), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do):
+            async_res = run(agent.until_async("impossible goal", max_iter=2))
+        assert async_res == sync_res == {
+            "achieved": False, "iterations": 2,
+            "steps": ["a step", "a step"], "report": "did a step",
+            "last_gate": {"kind": "check", "ok": False, "output": ""}}
+        assert "budget_exhausted" not in async_res
+
+    def test_loop_economics_one_do_one_gate_per_round(self):
+        """Pinned: a round is exactly 1 ask_async + 1 do_async + 1
+        (blocking, sync) gate; the pre-check is one more gate."""
+        agent = Ranger()
+        with mock.patch.object(
+                Ranger, "gate", side_effect=[False, False, False, True]) \
+                as gate, \
+             mock.patch.object(Ranger, "ask_async",
+                               side_effect=lambda p, **kw: "a step") as ask, \
+             mock.patch.object(Ranger, "do_async",
+                               side_effect=lambda p, **kw: "worked") as do:
+            res = run(agent.until_async("goal", max_iter=5, gate_cmd="true"))
+        assert res["achieved"] is True and res["iterations"] == 3
+        assert ask.await_count == 3
+        assert do.await_count == 3
+        assert gate.call_count == 4          # pre-check + 3 rounds
+
+    def test_until_async_uses_only_the_twin_transports(self):
+        """The async twin must not silently drive sync spawns."""
+        agent = Ranger()
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: False), \
+             mock.patch.object(Ranger, "ask") as sync_ask, \
+             mock.patch.object(Ranger, "do") as sync_do, \
+             mock.patch.object(Ranger, "ask_async",
+                               side_effect=lambda p, **kw: "s"), \
+             mock.patch.object(Ranger, "do_async",
+                               side_effect=lambda p, **kw: "r"):
+            res = run(agent.until_async("goal", max_iter=1, gate_cmd="x"))
+        assert res["achieved"] is False
+        sync_ask.assert_not_called()
+        sync_do.assert_not_called()
+
+    def test_gate_stays_the_blocking_sync_seam(self):
+        """gate_cmd rides Ranger.gate (subprocess Popen), not any async
+        twin — the loop twin keeps the sync-gate parity."""
+        agent = Ranger()
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: True) as gate, \
+             mock.patch.object(Ranger, "check_async") as cond:
+            res = run(agent.until_async("goal", gate_cmd="true"))
+        assert res["already_green"] is True
+        gate.assert_called_once()
+        cond.assert_not_called()
+
+    def test_condition_verdict_rides_check_async(self):
+        """The agent-verified condition gate moves to check_async —
+        the only model call that is allowed to await."""
+        agent = Ranger()
+        async def _check(condition, **ov):
+            assert "x exists" == condition    # the condition, not the goal
+            return False
+        with mock.patch.object(Ranger, "check_async", side_effect=_check), \
+             mock.patch.object(Ranger, "ask_async",
+                               side_effect=lambda p, **kw: "step"), \
+             mock.patch.object(Ranger, "do_async",
+                               side_effect=lambda p, **kw: "done"):
+            res = run(agent.until_async("goal", condition="x exists",
+                                        max_iter=1))
+        assert res["achieved"] is False
+        assert res["last_gate"] == {"kind": "condition", "ok": False,
+                                    "output": ""}
+
+    def test_budget_exhausted_via_the_async_twin(self):
+        """token_budget stops the async loop with the honest flag —
+        same ledger charge as the sync twin (law 3)."""
+        agent = Ranger()
+
+        async def _do(goal, **ov):
+            agent._costs["chars_in"] += 4000     # 1000 est tokens/round
+            return "worked"
+
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: False), \
+             mock.patch.object(Ranger, "ask_async",
+                               side_effect=lambda p, **kw: "a step"), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do):
+            outcome = run(agent.until_async("impossible", max_iter=10,
+                                            gate_cmd="pytest",
+                                            token_budget=1500))
+        # mocked ask_async charges nothing; do charges 1000 est
+        # tokens/round → round 1 runs (0 spent), round 2 runs (1000 <
+        # 1500), round 3 is refused (2000 >= 1500)
+        assert outcome["achieved"] is False
+        assert outcome["budget_exhausted"] is True
+        assert outcome["iterations"] == 2
+        assert len(outcome["steps"]) == 2
+
+    def test_malformed_specs_raise_before_any_work_or_snapshot(self):
+        """Law 5 at the shared seam: bad max_iter/token_budget/ov refuse
+        BEFORE the pre-verdict and before any pre-loop snapshot."""
+        agent = Ranger()
+        factory, calls = make_exec_factory()
+        with mock.patch(SPAWN, side_effect=factory), \
+             mock.patch.object(Ranger, "gate") as gate, \
+             mock.patch.object(Ranger, "snapshot") as snap:
+            with pytest.raises(ValueError, match="token_budget"):
+                run(agent.until_async("g", token_budget=0))
+            with pytest.raises(ValueError, match="max_iter"):
+                run(agent.until_async("g", max_iter=True))
+            with pytest.raises(TypeError, match="unknown run option"):
+                # even with rollback_on_fail: no phantom snapshot ref
+                run(agent.until_async("g", rollback_on_fail=True,
+                                      gate_cmd="true", bogus=True))
+        gate.assert_not_called()
+        snap.assert_not_called()
+        assert calls == []
+
+    def test_cancelled_error_maps_to_sync_interrupt_payload(self):
+        """asyncio.CancelledError is the async world's Ctrl+C: it must
+        surface as the SAME KeyboardInterrupt-with-partial-state note
+        the sync loop raises (documented contract of the twins)."""
+        agent = Ranger()
+        entered = asyncio.Event()
+        m = {"n": 0}
+
+        async def _ask(prompt, **kw):         # step N on round N
+            m["n"] += 1
+            return f"step {m['n']}"
+
+        async def _do(goal, **ov):
+            if m["n"] > 1:                    # round 2 parks forever
+                entered.set()
+                await asyncio.Event().wait()
+            return "did"
+
+        async def scenario():
+            task = asyncio.ensure_future(agent.until_async(
+                "goal", max_iter=3, gate_cmd="x"))
+            await entered.wait()                # round 2's do() parked
+            task.cancel()
+            await task
+
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: False), \
+             mock.patch.object(Ranger, "ask_async", side_effect=_ask), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do):
+            with pytest.raises(KeyboardInterrupt) as ei:
+                run(scenario())
+        msg = str(ei.value)
+        assert "until() cancelled" in msg
+        assert "nothing claimed complete" in msg
+        assert "step 1" in msg                # paid-for progress survives
+        assert "achieved" in msg
+
+    def test_twins_are_true_coroutines(self):
+        assert inspect.iscoroutinefunction(Ranger.until_async)
+        assert inspect.iscoroutinefunction(Ranger.resolve_async)
+
+
+class TestResolveAsyncTwin:
+    def test_result_dicts_match_sync_for_every_status(self):
+        agent = Ranger()
+        sync_agent = Ranger()
+        red = iter([False, False])
+
+        def _gate(cmd, **kw):
+            return next(red)
+
+        with mock.patch.object(Ranger, "gate", side_effect=_gate), \
+             mock.patch.object(Ranger, "do",
+                               side_effect=lambda g, **ov: "nope"), \
+             mock.patch.object(Ranger, "plan",
+                               side_effect=lambda g, **ov: "1. plan step"):
+            sync_res = sync_agent.resolve("cover parse()", max_iter=1,
+                                          gate_cmd="pytest")
+        red = iter([False, False])
+
+        async def _do(goal, **ov):
+            return "nope"
+
+        with mock.patch.object(Ranger, "gate", side_effect=_gate), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do), \
+             mock.patch.object(Ranger, "_run_async",
+                               return_value="1. plan step") as plan_run:
+            async_res = run(agent.resolve_async("cover parse()",
+                                                max_iter=1,
+                                                gate_cmd="pytest"))
+        # the plan rode the async transport with the same frozen prompt
+        plan_argv_prompt = plan_run.await_args.args[0]
+        assert plan_argv_prompt.startswith("Produce an implementation plan")
+        assert async_res == sync_res == {
+            "status": "FAILED", "goal": "cover parse()",
+            "plan": "1. plan step", "iterations": 1, "report": "nope",
+            "last_gate": {"kind": "gate_cmd", "ok": False, "output": ""}}
+        assert set(async_res) == {"status", "goal", "plan", "iterations",
+                                  "report", "last_gate"}
+        assert "budget_exhausted" not in async_res
+
+    def test_loop_economics_plan_once_do_once_gate_per_round(self):
+        agent = Ranger()
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=[False, False, True]) as gate, \
+             mock.patch.object(Ranger, "do_async",
+                               side_effect=lambda g, **ov: "worked") as do, \
+             mock.patch.object(Ranger, "_run_async",
+                               return_value="plan") as plan_run:
+            res = run(agent.resolve_async("goal", max_iter=3,
+                                          gate_cmd="pytest"))
+        assert res["status"] == "PASS" and res["iterations"] == 2
+        assert plan_run.await_count == 1    # plan ONCE, then rounds
+        assert do.await_count == 2           # one do per round
+        assert gate.call_count == 3          # pre-check + one verdict/round
+
+    def test_zero_round_budget_fails_before_the_plan_call(self):
+        agent = Ranger()
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: False) as gate, \
+             mock.patch.object(Ranger, "_run_async") as plan_run:
+            res = run(agent.resolve_async("goal", max_iter=0,
+                                          gate_cmd="pytest"))
+        assert res == {"status": "FAILED", "goal": "goal", "plan": "",
+                       "iterations": 0, "report": "",
+                       "last_gate": {"kind": "gate_cmd", "ok": False,
+                                     "output": ""}}
+        plan_run.assert_not_awaited()        # nothing spent beyond pre-verdict
+
+    def test_budget_exhausted_via_the_async_twin(self):
+        agent = Ranger()
+
+        async def _do(goal, **ov):
+            agent._costs["chars_in"] += 4000
+            return "did"
+
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: False), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do), \
+             mock.patch.object(Ranger, "_run_async", return_value="p"):
+            outcome = run(agent.resolve_async("impossible", max_iter=10,
+                                              gate_cmd="pytest",
+                                              token_budget=1500))
+        assert outcome["status"] == "FAILED"
+        assert outcome["budget_exhausted"] is True
+        assert outcome["iterations"] == 2   # 1000/round: 0, then 1000 < 1500
+
+    def test_malformed_specs_raise_before_any_work_or_snapshot(self):
+        agent = Ranger()
+        factory, calls = make_exec_factory()
+        with mock.patch(SPAWN, side_effect=factory), \
+             mock.patch.object(Ranger, "gate") as gate, \
+             mock.patch.object(Ranger, "snapshot") as snap:
+            with pytest.raises(ValueError, match="token_budget"):
+                run(agent.resolve_async("g", token_budget=-1))
+            with pytest.raises(ValueError, match="max_iter"):
+                run(agent.resolve_async("g", max_iter="3"))
+            with pytest.raises(TypeError, match="unknown run option"):
+                run(agent.resolve_async("g", rollback_on_fail=True,
+                                         gate_cmd="true", bogus=True))
+        gate.assert_not_called()
+        snap.assert_not_called()
+        assert calls == []
+
+    def test_cancelled_error_maps_to_sync_interrupt_payload(self):
+        agent = Ranger()
+        entered = asyncio.Event()
+
+        async def _do(goal, **ov):
+            entered.set()
+            await asyncio.Event().wait()      # park round 1 forever
+            return "did"
+
+        async def scenario():
+            task = asyncio.ensure_future(agent.resolve_async(
+                "goal", max_iter=3, gate_cmd="x"))
+            await entered.wait()
+            task.cancel()
+            await task
+
+        with mock.patch.object(Ranger, "gate",
+                               side_effect=lambda c, **kw: False), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do), \
+             mock.patch.object(Ranger, "_run_async", return_value="the plan"):
+            with pytest.raises(KeyboardInterrupt) as ei:
+                run(scenario())
+        msg = str(ei.value)
+        assert "resolve() cancelled" in msg
+        assert "nothing claimed complete" in msg
+        assert "the plan" in msg             # the plan survives the cancel
+        assert "FAILED" in msg
+
+
+# --------------------------------------------------------------------- #
+# costs ledger on the async path (issue #6, shared with the sync path)
+
 class TestAsyncCostsLedger:
+
     def test_ask_async_records_into_the_ledger(self):
         agent = Ranger(model="m", cwd=".", memory=False)
         factory, _ = make_exec_factory(stdout=b"hi\n")

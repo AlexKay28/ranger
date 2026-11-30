@@ -306,6 +306,32 @@ Async twin of `check`; the strict YES/NO verdict grammar is shared with the
 sync command — one parser, not two. The `evidence=True` run option and its
 shaped return are the twin's too, via the same return-shaping helper.
 
+### `until_async(goal, max_iter=5, gate_cmd=None, condition=None, rollback_on_fail=False, token_budget=None, **ov) -> dict`
+Async twin of `until` — the loop primitive as an awaitable: each round
+awaits `ask_async` + `do_async`, condition/check-fallback verdicts ride
+`check_async`, and `gate_cmd` keeps the **blocking subprocess seam**
+exactly as the sync loop runs it (no thread executor — the same
+inline-blocking parity `do_async`/`check_async` apply to their own sync
+post-checks). Result dicts are byte-identical to `until`'s, including the
+vacuous-green pre-check, `last_gate` evidence, `budget_exhausted` and
+the `rollback_on_fail` restore keys. Interrupt honesty: the sync loop
+raises `KeyboardInterrupt` with the partial-state note; cancelling the
+awaitable (`asyncio.CancelledError`) surfaces as that SAME
+`KeyboardInterrupt` with the SAME payload — nothing claimed complete,
+paid-for steps survive.
+
+```python
+result = asyncio.run(agent.until_async(
+    "make tests green", gate_cmd="python -m pytest -q", max_iter=3))
+```
+
+### `resolve_async(goal, max_iter=3, gate_cmd=None, condition=None, rollback_on_fail=False, token_budget=None, **ov) -> dict`
+Async twin of `resolve` — pre-flight verdict, ONE awaited `plan` (same
+frozen template), then bounded awaited do→verdict rounds. Same
+`ALREADY_GREEN | PASS | FAILED` tri-state and result dict as `resolve`;
+same token_budget/rollback_on_fail contracts; same CancelledError →
+KeyboardInterrupt payload mapping as `until_async`.
+
 ### `par_map(calls, max_concurrency=8) -> list`
 Bounded-concurrency map over independent calls. Each call is a dict with
 `method` (`ask` default, `do`, `write`, `edit`, `search`, `check`), optional

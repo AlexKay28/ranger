@@ -1,6 +1,7 @@
 """Bounded agent loops: gates and verdicts, until/attempt/resolve/fix — mechanical verdicts, honest budgets, never a sympathy pass."""
 from __future__ import annotations
 
+import asyncio
 import itertools
 import os
 import subprocess
@@ -9,6 +10,7 @@ import time
 from ._util import (_LOG, _clip, _interrupt_payload, _kill_tree,
                     RangerError, GATE_OUT_CLIP,
                     DIAGNOSIS_CLIP, APPROX_CHARS_PER_TOKEN)
+from ._contracts import _plan_prompt
 
 # process-wide pre-loop tag counter: two rollback loops started inside
 # the same second (or two agents in one process) can never collide (#23)
@@ -120,6 +122,40 @@ class LoopsMixin:
                         **ov_mechanical)
         return ok, {"kind": "check", "ok": ok, "output": ""}
 
+    async def _verdict_async(self, goal, gate_cmd, condition, **ov):
+        """One mechanical verdict on the async seam — twin of _verdict().
+
+        The gate keeps its BLOCKING subprocess seam exactly as today
+        (no thread executor, no second transport): the async call twins
+        (`do_async`, `check_async`) likewise run their sync helpers
+        inline — `_check_do_after`, `_check_result` — so `_gate_ev`
+        rides the same `ranger._engine._Popen`-adjacent subprocess
+        seam here too. Only the agent verdicts (`condition` / the
+        check fallback) move to `check_async`, because only those are
+        model calls. Returns (ok, last_gate_dict) with the identical
+        shape: {"kind", "ok", "output"} (+ "parts" for gate lists).
+        """
+        if gate_cmd is not None:
+            # blocking, by parity with the sync loop and the other
+            # twins' inline post-checks — a gate spawn is a shell run,
+            # never a harness CLI call
+            ok, out, parts = self._gate_evidence(gate_cmd,
+                                                 timeout=ov.get("timeout"))
+            last_gate = {"kind": "gate_cmd", "ok": ok, "output": out}
+            if parts is not None:
+                last_gate["parts"] = parts
+            return ok, last_gate
+        # same evidence=None pin as _verdict: a policy
+        # with_config(evidence=True) must not be able to turn a RED
+        # gate green (a non-empty evidence dict is always truthy)
+        ov_mechanical = {**ov, "evidence": None}
+        if condition is not None:
+            ok = await self.check_async(condition, **ov_mechanical)
+            return ok, {"kind": "condition", "ok": ok, "output": ""}
+        ok = await self.check_async(
+            f"the goal is fully achieved: {goal}", **ov_mechanical)
+        return ok, {"kind": "check", "ok": ok, "output": ""}
+
     def _pre_loop_snapshot(self, who: str):
         """Best-effort pre-loop snapshot for rollback_on_fail (None=absent).
 
@@ -226,6 +262,13 @@ class LoopsMixin:
                         round_fn, interrupt_state, may_continue=None):
         """Shared until/resolve skeleton: rounds, interrupt, exhaustion.
 
+        The ONE driver for both seams: a plain `round_fn(i)` runs
+        synchronously (the sync loops, unchanged), while a coroutine
+        `round_fn` (the async twins, issue #19) makes this method
+        return an AWAITABLE of the same skeleton —
+        `_bounded_rounds_awaited` below — so rounds, budgets and the interrupt story
+        are defined in one place and a twin can never fork them.
+
         `round_fn(i)` runs one round and returns a COMPLETED result dict
         to return immediately, or None to keep iterating (it also updates
         `interrupt_state()`-visible progress along the way).
@@ -236,6 +279,9 @@ class LoopsMixin:
         construction: a max_iter/token budget never fabricates success —
         `done` is False and the caller composes the red result.
         """
+        if asyncio.iscoroutinefunction(round_fn):
+            return self._bounded_rounds_awaited(
+                label, max_iter, round_fn, interrupt_state, may_continue)
         executed = 0
         try:
             for i in range(1, max_iter + 1):
@@ -246,6 +292,36 @@ class LoopsMixin:
                 if done_result is not None:
                     return True, done_result, executed, False
         except KeyboardInterrupt:
+            raise KeyboardInterrupt(
+                _interrupt_payload(label, interrupt_state())) from None
+        return False, None, executed, False
+
+    async def _bounded_rounds_awaited(self, label: str, max_iter: int,
+                                      round_fn, interrupt_state,
+                                      may_continue=None):
+        """Awaitable pass over the exact `_bounded_rounds` skeleton
+        (issue #19) — reached through `_bounded_rounds` when the loop
+        twin hands it a coroutine round, never called directly.
+
+        Interrupt honesty, documented contract: `asyncio.CancelledError`
+        — the asyncio world's interrupt, raised at whatever await the
+        task was parked on — maps to the SAME KeyboardInterrupt payload
+        story the sync skeleton raises on Ctrl+C: one honest note, the
+        partial state survived, nothing claimed complete. The CLI
+        subprocess was already killed by the async transport's
+        CancelledError handling (`_spawn_async`), so the mapping here
+        is purely about the message, never about cleanup.
+        """
+        executed = 0
+        try:
+            for i in range(1, max_iter + 1):
+                if may_continue is not None and not may_continue():
+                    return False, None, executed, True
+                executed = i
+                done_result = await round_fn(i)
+                if done_result is not None:
+                    return True, done_result, executed, False
+        except (KeyboardInterrupt, asyncio.CancelledError):
             raise KeyboardInterrupt(
                 _interrupt_payload(label, interrupt_state())) from None
         return False, None, executed, False
@@ -368,6 +444,124 @@ class LoopsMixin:
         may_continue = self._budget_guard(token_budget)
         return self._until_loop(goal, gate_cmd, condition, steps, progress,
                                 ov, max_iter, snap_tag, may_continue)
+
+    async def _until_loop_async(self, goal, gate_cmd, condition, steps,
+                                progress, ov, max_iter, snap_tag,
+                                may_continue=None):
+        """Closures + bounded rounds for until_async(); composes red.
+
+        Twin of `_until_loop()`: the round body (ask_async → do_async →
+        verdict, i.e. `_until_round()` with the two model calls on the
+        async transports — law 1, same frozen prompts) is a coroutine
+        inline, so `_bounded_rounds` hands back its awaitable skeleton
+        (`_bounded_rounds_awaited`) — same rounds counter, same budget
+        guard, same KeyboardInterrupt payload contract, one definition.
+        The red/budget_exhausted result and the optional rollback are
+        composed here, byte-identical to the sync loop's result dict.
+        """
+        def _interrupt_state():
+            return {"achieved": False, "iterations": len(steps),
+                    "steps": steps, "report": progress["report"],
+                    "last_gate": progress["last_gate"]}
+
+        async def _round(i):
+            attempted = "\n".join(f"- {s}" for s in steps) or "- none"
+            step = (await self.ask_async(
+                f"Goal: {goal}\n"
+                f"Steps already attempted:\n{attempted}"
+                + "\n\nName ONE concrete, small next step toward the goal. "
+                "Reply with the step only, one line.",
+                **ov,
+            )).strip()
+            report = await self.do_async(step, **ov)
+            ok, last_gate = await self._verdict_async(
+                goal, gate_cmd, condition, **ov)
+            steps.append(step)
+            progress["report"], progress["last_gate"] = report, last_gate
+            _LOG.info("until iteration %d/%d · gate(%s) → %s",
+                      i, max_iter, last_gate["kind"],
+                      "achieved" if ok else "not achieved")
+            if ok:
+                return {"achieved": True, "iterations": i, "steps": steps,
+                        "report": report, "last_gate": last_gate}
+            return None
+
+        done, green, _, budget_exhausted = await self._bounded_rounds(
+            "until", max_iter, _round, _interrupt_state, may_continue)
+        if done:
+            return green
+        result = {"achieved": False, "iterations": len(steps),
+                  "steps": steps, "report": progress["report"],
+                  "last_gate": progress["last_gate"]}
+        if budget_exhausted:
+            result["budget_exhausted"] = True
+        if snap_tag is not None:
+            self._rollback_on_red(result, snap_tag)
+        return result
+
+    async def until_async(
+        self,
+        goal: str,
+        max_iter: int = 5,
+        gate_cmd: str | list | None = None,
+        condition: str | None = None,
+        rollback_on_fail: bool = False,
+        token_budget: int | None = None,
+        **ov,
+    ) -> dict:
+        """Async twin of until(): plan → do → verify, repeated until green.
+
+        Same contract, same frozen prompts, byte-identical result dicts
+        as until() — the round body awaits the primitive async twins
+        (`ask_async`, `do_async`, and `check_async` for condition /
+        check-fallback verdicts), while the `gate_cmd` verdict keeps the
+        BLOCKING subprocess seam exactly as the sync path runs it (no
+        thread executor — the same inline-blocking parity `do_async`
+        and `check_async` apply to their own sync post-check helpers).
+        One round = one ask + one do + one gate, unchanged economics.
+
+        Honesty rules, mirrored one for one (law 3: budgets never
+        fabricate success): the vacuous-green pre-check runs before any
+        agent work; `max_iter` must be a real int >= 0 (bools refused);
+        `token_budget=N` charges the `agent.costs` ledger before each
+        round and a budget stop returns `budget_exhausted: True`, never
+        `achieved: True`; `rollback_on_fail=True` snapshots before round
+        1 and restores on a red budget, exactly like until().
+
+        Interrupt honesty — the documented mapping: the sync loop
+        raises `KeyboardInterrupt` carrying the partial-state payload;
+        here `asyncio.CancelledError` (the asyncio world's interrupt)
+        is caught by the shared skeleton and re-raised as the SAME
+        `KeyboardInterrupt` with the SAME payload note — nothing claimed
+        complete, the steps already paid for survive in the message.
+        The CLI subprocess kill on cancellation is the transport's own
+        contract (`_spawn_async`), shared with every async twin.
+
+            asyncio.run(agent.until_async("tests pass",
+                                           gate_cmd="python -m pytest -q",
+                                           max_iter=3, token_budget=20_000))
+        """
+        self._validate_max_iter(max_iter)
+        self._validate_token_budget(token_budget)
+        # keys AND values refuse-early too (law 5: a bad effort/typo
+        # kwarg must never leave a phantom pre-loop snapshot ref behind)
+        self._validate_ov(ov)
+        # -- gate sanity pre-check: vacuous-green detection ------------ #
+        pre_ok, pre_gate = await self._verdict_async(
+            goal, gate_cmd, condition, **ov)
+        if pre_ok:
+            _LOG.info("until pre-check · gate(%s) already green — no work needed",
+                      pre_gate["kind"])
+            return {"achieved": True, "iterations": 0, "steps": [],
+                    "report": "", "already_green": True,
+                    "last_gate": pre_gate}
+        steps: list[str] = []
+        progress = {"report": "", "last_gate": {}}
+        snap_tag = self._pre_loop_snapshot("until") if rollback_on_fail else None
+        may_continue = self._budget_guard(token_budget)
+        return await self._until_loop_async(
+            goal, gate_cmd, condition, steps, progress,
+            ov, max_iter, snap_tag, may_continue)
 
     def attempt(
         self,
@@ -541,6 +735,126 @@ class LoopsMixin:
         return self._resolve_loop(goal, plan_text, gate_cmd, condition,
                                   ov, max_iter, progress,
                                   snap_tag, rollback_on_fail, may_continue)
+
+    async def _resolve_loop_async(self, goal, plan_text, gate_cmd, condition,
+                                  ov, max_iter, progress, snap_tag,
+                                  rollback_on_fail, may_continue):
+        """Closures + bounded rounds for resolve_async(); the loop twin.
+
+        Mirrors `_resolve_loop()` round for round (the round body is
+        `_resolve_round()` with the do() on the async transport — same
+        frozen prompt, law 1 — and the verdict on `_verdict_async`);
+        awaited by the shared `_bounded_rounds` skeleton. The FAILED
+        result, `budget_exhausted` flag and the optional rollback are
+        composed exactly like the sync loop's.
+        """
+        def _interrupt_state():
+            return {"status": "FAILED", "goal": goal, "plan": plan_text,
+                    "iterations": progress["iterations"],
+                    "report": progress["report"],
+                    "last_gate": progress["last_gate"]}
+
+        async def _round(i):
+            progress["iterations"] = i
+            report = await self.do_async(
+                f"Goal: {goal}\n\n"
+                f"Approved plan to follow:\n{plan_text}\n\n"
+                "Execute the next unfinished step of the plan (or redo "
+                "a step that stayed red) and report what you changed.",
+                **ov,
+            )
+            ok, last_gate = await self._verdict_async(goal, gate_cmd,
+                                                      condition, **ov)
+            progress["report"], progress["last_gate"] = report, last_gate
+            _LOG.info("resolve iteration %d/%d · gate(%s) → %s", i,
+                      max_iter, last_gate["kind"],
+                      "PASS" if ok else "not yet")
+            if ok:
+                return {"status": "PASS", "goal": goal,
+                        "plan": plan_text, "iterations": i,
+                        "report": report, "last_gate": last_gate}
+            return None
+
+        done, green, iters, budget_exhausted = await self._bounded_rounds(
+            "resolve", max_iter, _round, _interrupt_state, may_continue)
+        if done:
+            return green
+        result = {"status": "FAILED", "goal": goal, "plan": plan_text,
+                  "iterations": iters, "report": progress["report"],
+                  "last_gate": progress["last_gate"]}
+        if budget_exhausted:
+            result["budget_exhausted"] = True
+        if rollback_on_fail and snap_tag is not None:
+            self._rollback_on_red(result, snap_tag)
+        return result
+
+    async def resolve_async(
+        self,
+        goal: str,
+        max_iter: int = 3,
+        gate_cmd: str | list | None = None,
+        condition: str | None = None,
+        rollback_on_fail: bool = False,
+        token_budget: int | None = None,
+        **ov,
+    ) -> dict:
+        """Async twin of resolve(): plan once, bounded honest attempts.
+
+        Same protocol and result dicts as resolve(), byte for byte:
+        pre-flight verdict, one plan() (built from the same frozen
+        `_plan_prompt` template, rode through `_run_async` — the shared
+        `_prepare_run` seam keeps the argv identical, law 1), then at
+        most `max_iter` do→verdict rounds whose model calls await
+        `do_async` / `check_async`. The `gate_cmd` verdict keeps the
+        BLOCKING subprocess seam exactly as the sync path runs it —
+        the same inline-blocking parity `do_async`/`check_async` apply
+        to their own sync post-check helpers; no thread executor.
+
+        status is exactly "ALREADY_GREEN" | "PASS" | "FAILED";
+        max_iter=0 is a valid zero-round budget (FAILED up front, no
+        plan call); `token_budget=N` charges `agent.costs` before every
+        round and a budget stop carries `budget_exhausted: True` —
+        never a sympathy pass (law 3).
+
+        Interrupt honesty — the documented mapping: the sync loop
+        raises `KeyboardInterrupt` with the partial-state payload;
+        here `asyncio.CancelledError` is caught by the shared skeleton
+        and re-raised as the SAME `KeyboardInterrupt` with the SAME
+        note (plan, iterations and last verdict survive; nothing is
+        claimed complete). The subprocess kill is the async transport's
+        own cancellation contract.
+
+            asyncio.run(agent.resolve_async("add coverage for parse()",
+                                             gate_cmd=["python -m pytest -q",
+                                                       "pytest -q -k parse"]))
+        """
+        self._validate_max_iter(max_iter)
+        self._validate_token_budget(token_budget)
+        self._validate_ov(ov)  # keys AND values refuse-early — see until()
+        pre_ok, pre_gate = await self._verdict_async(
+            goal, gate_cmd, condition, **ov)
+        if pre_ok:
+            _LOG.info("resolve pre-check · gate(%s) already green — no work needed",
+                      pre_gate["kind"])
+            return {"status": "ALREADY_GREEN", "goal": goal, "plan": "",
+                    "iterations": 0, "report": "", "last_gate": pre_gate}
+        if max_iter == 0:
+            # zero-round budget: FAILED up front — no plan call, no
+            # snapshot, nothing spent beyond the pre-verdict (#26)
+            _LOG.info("resolve zero-round budget · FAILED before any plan() call")
+            return {"status": "FAILED", "goal": goal, "plan": "",
+                    "iterations": 0, "report": "", "last_gate": pre_gate}
+        snap_tag: str | None = None
+        if rollback_on_fail:
+            snap_tag = self._pre_loop_snapshot("resolve")
+        plan_text = await self._run_async(_plan_prompt(goal),
+                                          label="plan", **ov)
+        progress = {"report": "", "last_gate": pre_gate,
+                    "iterations": 0}
+        may_continue = self._budget_guard(token_budget)
+        return await self._resolve_loop_async(
+            goal, plan_text, gate_cmd, condition, ov, max_iter, progress,
+            snap_tag, rollback_on_fail, may_continue)
 
     def _fix_loop(self, problem, diagnosis, gate_cmd, condition, ov,
                   max_iter, progress, snap_tag, rollback_on_fail,
