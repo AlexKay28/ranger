@@ -12,7 +12,8 @@ from pathlib import Path
 
 from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     _RUN_KEYS, _normalize_env_names, RangerError,
-                    RangerTimeout, RangerHarnessError, UI_NOTE_CLIP,
+                    RangerTimeout, RangerHarnessError, RangerCapacityError,
+                    UI_NOTE_CLIP,
                     UI_RETRY_CLIP, RECALL_MSG_OVERHEAD, KILL_WAIT_S,
                     SECONDS_PER_MIN, RUN_NOTE_CLIP,
                     SESSION_ENV_STRIP, SIGABRT_RC,
@@ -22,6 +23,9 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
+# issue #63: the pre-spawn cgroup sensing gate + its threshold-spec
+# dict (the validator pins known keys against it) live in _capacity
+from ._capacity import _capacity_gate, _CAPACITY_FILE_SPECS
 
 # direct binding, deliberately NOT subprocess.Popen: the sync transport
 # and gate() keep separate patch seams, so a test faking one never
@@ -545,6 +549,45 @@ class EngineMixin:
                 )
 
     @staticmethod
+    def _validate_capacity_check(capacity_check) -> None:
+        """capacity_check: None (off) or a dict of {resource: threshold pct}.
+
+        The issue-#63 pre-spawn sensing policy, validated with the
+        same seam discipline as `_validate_child_limits` (the
+        established dict-policy pattern): per-call, with_config policy
+        and the class default all flow through ONE check that refuses
+        BEFORE any snapshot or spawn, NEVER at child-run time. Known
+        names are pinned in ``_CAPACITY_FILE_SPECS`` (memory_pct /
+        pids_pct — each a percentage of the own cgroup's limit,
+        defensible in one clause, see its comment); a non-dict, an
+        empty dict, an unknown key or a value outside (0, 100] is
+        refused with the offending piece quoted.
+        """
+        if capacity_check is None:
+            return
+        if not isinstance(capacity_check, dict):
+            raise ValueError(
+                f"capacity_check must be a dict of {{name: threshold}}, "
+                f"got a bare {type(capacity_check).__name__} — wrap it: "
+                f"capacity_check={{'memory_pct': 90.0}}")
+        if not capacity_check:
+            raise ValueError(
+                "capacity_check must not be empty — an empty policy is "
+                "a typo, not 'off' (pass None or drop the key for off)")
+        unknown = set(capacity_check) - set(_CAPACITY_FILE_SPECS)
+        if unknown:
+            raise ValueError(
+                f"capacity_check: unknown key(s) {sorted(unknown)} — "
+                f"known: {sorted(_CAPACITY_FILE_SPECS)}")
+        for key, value in capacity_check.items():
+            if (isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not 0 < value <= 100):
+                raise ValueError(
+                    f"capacity_check[{key!r}] must be a number in (0, 100] "
+                    f"(percent of the cgroup limit), got {value!r}")
+
+    @staticmethod
     def _validate_run_log(run_log) -> None:
         """run_log: None (off) or a non-empty JSONL path (str | Path).
 
@@ -604,6 +647,9 @@ class EngineMixin:
         # the child_limits rails validate here too (issue #62): a
         # malformed policy refuses before any snapshot or spawn
         self._validate_child_limits(opts.get("child_limits"))
+        # the pre-spawn sensing policy validates here too (issue #63),
+        # same seam discipline as its two policy predecessors
+        self._validate_capacity_check(opts.get("capacity_check"))
         # the env_deny rail validates here too, so even a mutating
         # command refuses a malformed spec before any snapshot
         _normalize_env_names("env_deny", opts.get("env_deny"))
@@ -786,6 +832,9 @@ class EngineMixin:
         # shared prep seam — both transports then spawn the same
         # prefixed argv (law 1)
         cmd = _capped_argv(o.get("child_limits"), cmd)
+        # issue #63: pre-spawn sensing at the ONE shared prep seam — a
+        # measured wall is refused here for BOTH transports
+        _capacity_gate(o.get("capacity_check"))
         return {
             "label": label,
             "adapter": adapter,

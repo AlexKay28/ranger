@@ -30,11 +30,11 @@ by side. Accepts any of `model`, `timeout`, `auto`, `session`, `agent`,
 `mode`, `title`, `thinking`, `pretty`, `memory`, `memory_budget`, `skills`,
 `effort`, `stats`, `backend`, `retries`, `env`, `allow`, `deny`, `dry_run`,
 `skills_budget`, `evidence`, `env_deny`, `run_log`, `lean_env`,
-`child_limits` — every
+`child_limits`, `capacity_check` — every
 per-call run option — plus `cwd` (agent identity). Unknown keys raise
 `TypeError`; the policy-only set `skills_budget`/`evidence`/`env_deny`/
-`run_log`/`lean_env`/`child_limits` has no constructor keyword, so
-`with_config` is its
+`run_log`/`lean_env`/`child_limits`/`capacity_check` has no constructor
+keyword, so `with_config` is its
 only policy path
 (`run_log=<jsonl path>` turns on the append-only audit trail: one honest
 record per completed run and gate — see the Run audit log section of
@@ -67,6 +67,11 @@ Per-child resource rails: `child_limits={"as_mb": 1024, "nproc": 64}`
 (per-call or `with_config(child_limits=...)`) arms one harness child
 with its own rlimits — see the Per-child resource caps section of
 docs/API.md.
+Pre-spawn capacity sensing: `capacity_check={"memory_pct": 90.0,
+"pids_pct": 90.0}` (per-call or `with_config(capacity_check=...)`)
+reads the process's OWN cgroup v2 usage/limit before any spawn and
+refuses with `RangerCapacityError` when usage is already past the
+threshold — see the Pre-spawn capacity sensing section of docs/API.md.
 Targeted edits are checked before any subprocess spawns; `do()` probes
 git-verifiability up front, snapshots the pre-run `git status`, and
 audits only the DELTA of that snapshot (paths new to it, or whose XY

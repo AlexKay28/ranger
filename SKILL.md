@@ -237,9 +237,14 @@ two false-greens caught). Follow them when a ranger loop does real work.
   size the fleet ≈ memcg limit ÷ per-runner
   RSS, and cap each child with `child_limits={"as_mb": ..., "nproc": ...}`
   (per-call / `with_config`) so one runaway dies at ITS limit instead
-  of tripping the shared memcg.
-  Recipe in docs/API.md "Child process environment" and
-  "Per-child resource caps".
+  of tripping the shared memcg. Sense the wall instead of discovering
+  it: `capacity_check={"memory_pct": 90.0}` (per-call / `with_config`)
+  refuses with `RangerCapacityError` before any spawn when your OWN
+  cgroup v2 is already past the threshold (honest no-op when sensing
+  can't read the cgroup); measure per-runner RSS with
+  `examples/code-work/fleet_sizing.py`.
+  Recipe in docs/API.md "Child process environment",
+  "Per-child resource caps" and "Pre-spawn capacity sensing".
 - **Budget `retries` for blips, not config.** Auth/token failures are
   transport-class too: `retries` will re-attempt a permanently failing
   model and burn tokens. Fix expired credentials; don't retry them.

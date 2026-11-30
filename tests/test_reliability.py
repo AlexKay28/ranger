@@ -13,12 +13,14 @@ import logging
 import os
 import signal
 import subprocess
+from contextlib import ExitStack
 from unittest import mock
 
 import pytest
 
 import ranger
-from ranger import Ranger, RangerError, RangerHarnessError, RangerTimeout
+from ranger import (Ranger, RangerError, RangerHarnessError, RangerTimeout,
+                    RangerCapacityError)
 from ranger._util import _kill_tree
 
 from _fakes import FakePopen, session_free_environ
@@ -46,9 +48,14 @@ class TestTaxonomy:
         assert issubclass(RangerError, RuntimeError)
         assert issubclass(RangerTimeout, RangerError)
         assert issubclass(RangerHarnessError, RangerError)
+        # issue #63: the pre-spawn refusal is a RangerError, but NEVER
+        # a harness/transport failure — the retry loops must not see it
+        assert issubclass(RangerCapacityError, RangerError)
+        assert not issubclass(RangerCapacityError, RangerHarnessError)
 
     def test_exported_in_all(self):
-        for name in ("RangerError", "RangerTimeout", "RangerHarnessError"):
+        for name in ("RangerError", "RangerTimeout", "RangerHarnessError",
+                     "RangerCapacityError"):
             assert name in ranger.__all__
             assert getattr(ranger, name) is not None
 
@@ -1438,6 +1445,278 @@ class TestChildLimits:
                                              child_limits={"as_mb": 256}))
         assert info.value.capacity is True
 
+
+
+class TestCapacityCheck:
+    """issue #63: pre-spawn cgroup capacity sensing — the `capacity_check`
+    dict policy (`{"memory_pct": 90.0, "pids_pct": 90.0}`, per call,
+    `with_config`, or attribute; no ctor keyword) reads the process's
+    OWN cgroup v2 usage/limit at the shared prep seam — BEFORE any
+    spawn, on BOTH transports — and refuses with `RangerCapacityError`
+    (a distinct pre-spawn failure, never `RangerHarnessError.capacity`,
+    never retried) instead of launching doomed children. Off by
+    default: zero sensing reads, byte-identical runs. Honest negatives
+    (v1 layout, missing files, "max" = no limit) are documented no-ops
+    that PROCEED — never a fabricated verdict. All sensing goes
+    through tmp_path cgroup fixtures pointed at the module seams; no
+    real cgroup is touched, wall clocks never tick."""
+
+    PROC = "ranger._capacity._PROC_SELF_CGROUP"
+    MOUNTS = "ranger._capacity._PROC_MOUNTS"
+    MOUNT = "ranger._capacity._CGROUP2_MOUNT"
+    READ = "ranger._capacity._read_cgroup_file"
+    ASYNC_SPAWN = "asyncio.create_subprocess_exec"
+    #: near-limit: 972.8 MB of 1024 MB = 95.0% > every 90% threshold
+    NEAR_MEMORY = ("972800000", "1024000000")
+    HEALTHY_MEMORY = ("512000000", "1024000000")
+    NEAR_PIDS = ("500", "512")            # 97.7% of 512
+    HEALTHY_PIDS = ("10", "512")
+
+    @staticmethod
+    def _build_tree(tmp_path, *, entry="0::/", memory=None, pids=None,
+                    proc_lines=None):
+        """Write a mock cgroup v2 tree + /proc/self/cgroup under tmp_path."""
+        root = tmp_path / "cgroup2"
+        root.mkdir(exist_ok=True)
+        proc = tmp_path / "self_cgroup"
+        lines = None
+        if entry is not None:                       # None → file absent
+            lines = proc_lines if proc_lines is not None else [entry]
+            proc.write_text("\n".join(lines) + "\n")
+        v2 = [ln for ln in (lines or []) if ln.startswith("0::")]
+        if v2:                                     # populate the v2 node
+            rel = v2[0].split("::", 1)[1] or "/"
+            base = root if rel == "/" else root / rel.lstrip("/")
+            base.mkdir(parents=True, exist_ok=True)
+            for name, pair in (("memory", memory), ("pids", pids)):
+                if pair:
+                    (base / f"{name}.current").write_text(pair[0])
+                    (base / f"{name}.max").write_text(pair[1])
+        return root, proc
+
+    @classmethod
+    def _cgroup(cls, tmp_path, *, via_mounts=True, **kw):
+        """Patch the sensing seams at a tmp_path cgroup (context manager).
+
+        ``via_mounts=True`` points the resolver at the tree through a
+        mock /proc/mounts (the honest hybrid-host lookup — the
+        standard-mount constant stays the real host path); False makes
+        /proc/mounts unreadable and drives the constant fallback.
+        """
+        root, proc = cls._build_tree(tmp_path, **kw)
+        stack = ExitStack()
+        stack.enter_context(mock.patch(cls.PROC, str(proc)))
+        if via_mounts:
+            mounts = tmp_path / "proc_mounts"
+            mounts.write_text(f"tmpfs {root} cgroup2 rw,nosuid 0 0\n")
+            stack.enter_context(mock.patch(cls.MOUNTS, str(mounts)))
+        else:
+            stack.enter_context(
+                mock.patch(cls.MOUNTS, str(tmp_path / "absent")))
+            stack.enter_context(mock.patch(cls.MOUNT, str(root)))
+        return stack
+
+    def test_hybrid_unified_mount_resolved_from_proc_mounts(self, tmp_path):
+        # Ubuntu-era hybrid hosts bind memory/pids to v1 and mount v2
+        # at .../unified: /proc/mounts must name the tree, and the
+        # refusal proves the lookup used it (the standard-mount
+        # constant is NOT patched in this test)
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, entry="0::/user.slice/session.scope",
+                          memory=self.NEAR_MEMORY), \
+                mock.patch("ranger._engine._Popen") as spawn_mock:
+            with pytest.raises(RangerCapacityError) as info:
+                agency.ask("hi", capacity_check={"memory_pct": 90.0})
+        assert "95.0%" in str(info.value)
+        spawn_mock.assert_not_called()
+
+    def test_unreadable_proc_mounts_fall_back_to_standard_mount(
+            self, tmp_path):
+        # /proc/mounts hidden: sensing resolves the standard-mount
+        # constant instead — no resolution failure ever fails a run
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, via_mounts=False,
+                          memory=self.NEAR_MEMORY), \
+                mock.patch("ranger._engine._Popen") as spawn_mock:
+            with pytest.raises(RangerCapacityError):
+                agency.ask("hi", capacity_check={"memory_pct": 90.0})
+        spawn_mock.assert_not_called()
+
+    def test_off_by_default_no_sensing_reads(self):
+        # None (default) = byte-identical today: the ONE file-read seam
+        # never fires — pinned with a probe mock receiving ZERO calls
+        agency = Ranger(cwd=".")
+        assert agency.capacity_check is None
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("ok")), \
+                mock.patch(self.READ) as read_mock:
+            agency.ask("hi")
+        read_mock.assert_not_called()
+
+    def test_near_limit_memory_refuses_before_spawn_with_measured_numbers(
+            self, tmp_path):
+        agency = Ranger(cwd=".", retries=3)   # retries must never engage
+        with self._cgroup(tmp_path, memory=self.NEAR_MEMORY), \
+                mock.patch("ranger._engine._Popen") as spawn_mock, \
+                mock.patch("ranger._engine.time.sleep") as sleep_mock:
+            with pytest.raises(RangerCapacityError) as info:
+                agency.ask("hi", capacity_check={"memory_pct": 90.0})
+        msg = str(info.value)
+        assert "95.0%" in msg                    # the MEASURED percentage
+        assert "972800000" in msg and "1024000000" in msg   # and numbers
+        assert "RSS" in msg                       # the sizing suggestion
+        spawn_mock.assert_not_called()      # refused BEFORE any spawn
+        sleep_mock.assert_not_called()     # attempts stayed 0: no retry
+
+    def test_refusal_is_distinct_from_post_run_capacity(self, tmp_path):
+        # law 3: NOT RangerHarnessError (post-run classification), no
+        # .capacity attribute, never fed into the retry/backoff engine
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, memory=self.NEAR_MEMORY), \
+                mock.patch("ranger._engine._Popen") as spawn_mock:
+            with pytest.raises(RangerCapacityError) as info:
+                agency.ask("hi", capacity_check={"memory_pct": 1.0})
+        assert not isinstance(info.value, RangerHarnessError)
+        assert getattr(info.value, "capacity", False) is False
+        spawn_mock.assert_not_called()
+
+    def test_healthy_cgroup_proceeds_byte_identical(self, tmp_path):
+        agency = Ranger(cwd=".", memory=False)
+        spawns = []
+        with self._cgroup(tmp_path, memory=self.HEALTHY_MEMORY,
+                          pids=self.HEALTHY_PIDS), \
+                mock.patch("ranger._engine._Popen",
+                           side_effect=lambda *a, **k: (
+                               spawns.append((list(a[0]), k)),
+                               fake_run("ok"))[1]):
+            agency.ask("hi")                   # no policy: today's spawn
+            agency.ask("hi", capacity_check={"memory_pct": 90.0,
+                                             "pids_pct": 90.0})
+        assert len(spawns) == 2
+        assert spawns[0] == spawns[1]          # argv AND kwargs: byte-equal
+
+    def test_no_limit_memory_max_means_proceed(self, tmp_path):
+        # "max" = NO limit configured: nothing to refuse against —
+        # the documented no-op choice is PROCEED, never a fabricated
+        # "capacity ok" nor a disguised refusal
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, memory=("972800000", "max")), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as spawn_mock:
+            assert agency.ask("hi", capacity_check={"memory_pct": 1.0})
+        spawn_mock.assert_called_once()
+
+    def test_v1_layout_is_documented_noop(self, tmp_path):
+        # a cgroup v1 host lists named hierarchies, no 0:: entry —
+        # ranger never guesses a verdict from the wrong layout
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path,
+                          proc_lines=["12:memory:/user.slice",
+                                      "3:pids:/user.slice"]), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as spawn_mock:
+            assert agency.ask("hi", capacity_check={"memory_pct": 1.0})
+        spawn_mock.assert_called_once()
+
+    def test_missing_proc_self_cgroup_entry_is_documented_noop(
+            self, tmp_path):
+        # no /proc/self/cgroup at all (hidden container, non-Linux):
+        # sensing failed and must never fail the run
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, entry=None), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as spawn_mock:
+            assert agency.ask("hi", capacity_check={"memory_pct": 1.0})
+        spawn_mock.assert_called_once()
+
+    def test_missing_resource_files_are_documented_noop(self, tmp_path):
+        # the policy keys a resource whose files aren't readable —
+        # no data, no verdict, no failure; the run proceeds
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, memory=None, pids=None), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as spawn_mock:
+            assert agency.ask("hi", capacity_check={"memory_pct": 90.0,
+                                                    "pids_pct": 90.0})
+        spawn_mock.assert_called_once()
+
+    def test_pids_near_limit_refuses_symmetrically(self, tmp_path):
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, memory=self.HEALTHY_MEMORY,
+                          pids=self.NEAR_PIDS), \
+                mock.patch("ranger._engine._Popen") as spawn_mock:
+            with pytest.raises(RangerCapacityError) as info:
+                agency.ask("hi", capacity_check={"pids_pct": 90.0})
+        msg = str(info.value)
+        assert "97.7%" in msg                    # 500/512, MEASURED
+        assert "500" in msg and "512" in msg
+        assert "pids" in msg
+        spawn_mock.assert_not_called()
+
+    def test_partial_policy_checks_only_listed_resources(self, tmp_path):
+        # the memory wall is 95% but the policy names pids only —
+        # sensing stays scoped to exactly the policy the caller wrote
+        agency = Ranger(cwd=".")
+        with self._cgroup(tmp_path, memory=self.NEAR_MEMORY,
+                          pids=self.HEALTHY_PIDS), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as spawn_mock:
+            agency.ask("hi", capacity_check={"pids_pct": 90.0})
+        spawn_mock.assert_called_once()
+
+    def test_bad_specs_refuse_at_the_seam_before_spawn(self):
+        agency = Ranger(cwd=".")
+        bad_specs = ["yes", 90, [("memory_pct", 90)], {},   # not dicts
+                     {"mempct": 90},                        # unknown key
+                     {"memory_pct": 0}, {"pids_pct": -5},   # not in (0,100]
+                     {"memory_pct": 100.5}, {"pids_pct": 101},
+                     {"memory_pct": "90"}, {"pids_pct": True}]  # not nums
+        with mock.patch("ranger._engine._Popen") as spawn_mock:
+            for bad in bad_specs:
+                with pytest.raises(ValueError, match="capacity_check"):
+                    agency.ask("hi", capacity_check=bad)
+                with pytest.raises(ValueError, match="capacity_check"):
+                    agency.quote("hi", capacity_check=bad)  # seam too
+            spawn_mock.assert_not_called()      # refused BEFORE any spawn
+
+    def test_with_config_policy_and_per_call_precedence(self, tmp_path):
+        # with_config keeps the policy; a per-call dict fully replaces
+        # it (whole-value replace, like child_limits); per-call None
+        # CLEARS it for that call
+        agency = Ranger(cwd=".")
+        policy = agency.with_config(capacity_check={"memory_pct": 90.0})
+        with self._cgroup(tmp_path, memory=self.NEAR_MEMORY), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")):
+            with pytest.raises(RangerCapacityError):
+                policy.ask("hi")
+            # per-call None = off for this call
+            assert policy.ask("hi", capacity_check=None) == "ok"
+            with pytest.raises(RangerCapacityError):
+                policy.ask("hi")      # the with_config policy persists
+
+    def test_async_twin_refuses_before_spawn(self, tmp_path):
+        # ONE prep seam (law 1): the async transport is refused by the
+        # same sensing, before its own spawn seam ever fires
+        agency = Ranger(cwd=".")
+        calls = []
+
+        async def factory(*cmd, **kw):
+            calls.append({"argv": list(cmd), "kwargs": kw})
+            return self._FakeAsyncProc()
+
+        with self._cgroup(tmp_path, memory=self.NEAR_MEMORY), \
+                mock.patch(self.ASYNC_SPAWN, side_effect=factory):
+            with pytest.raises(RangerCapacityError):
+                asyncio.run(agency.ask_async(
+                    "hi", capacity_check={"memory_pct": 90.0}))
+        assert calls == []                       # no spawn ever happened
+
+    class _FakeAsyncProc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"ok\n", b""
 
 
 class TestGateEvidence:
