@@ -10,7 +10,7 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04  # 26.04 dropped setup-python 3.9; requires-python >= 3.9 is a contract (#37, mirrored here for #57)
     strategy:
       fail-fast: false
       matrix:
