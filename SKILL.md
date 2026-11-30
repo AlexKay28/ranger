@@ -144,7 +144,11 @@ Independent calls with no data dependency may overlap — that is caller-side
 plain `asyncio`, not a hidden runtime: `asyncio.run(agent.ask_async(...))`
 or `agent.par_map(calls, max_concurrency=8)` (one aligned slot per call,
 honest per-item exception instances, bounded subprocess concurrency,
-frozen prompts byte-identical to the sync commands). Cancelling kills the
+frozen prompts byte-identical to the sync commands). The par_map
+vocabulary includes the bounded loop twins: `{"method": "until",
+"args": [goal], "kwargs": {"gate_cmd": ...}}` fans out whole
+`until_async`/`resolve_async` loops, one result dict per spec (`fix`
+has no async twin and stays out). Cancelling kills the
 CLI subtree (POSIX: the whole process group; on Windows only the direct
 child). The sync methods stay the primary API — no streaming, no chat.
 

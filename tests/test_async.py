@@ -542,8 +542,11 @@ class TestParMapContracts:
         assert killpg.called
 
     def test_twin_method_whitelist_is_pinned(self):
+        # issue #20: the bounded loop twins until/resolve joined the
+        # vocabulary; fix stays OUT (no async twin — see docs/API.md)
         assert ranger._ASYNC_TWIN_METHODS == frozenset(
-            {"ask", "do", "write", "edit", "search", "check"})
+            {"ask", "do", "write", "edit", "search", "check",
+             "until", "resolve"})
         for name in ranger._ASYNC_TWIN_METHODS:
             assert inspect.iscoroutinefunction(getattr(Ranger, f"{name}_async"))
 
@@ -561,6 +564,191 @@ class TestTwinsDoNotForkControlFlow:
         for name in ranger._ASYNC_TWIN_METHODS:
             twin = getattr(Ranger, f"{name}_async")
             assert "twin" in twin.__doc__
+
+
+# --------------------------------------------------------------------- #
+# par_map loop vocabulary: until/resolve fan-out (issue #20)
+
+class TestParMapLoopVocabulary:
+    """A loop spec like {"method": "until", "args": [goal],
+    "kwargs": {"gate_cmd": ...}} dispatches to until_async() with one
+    aligned slot per input — driving the twins, not a fork of them."""
+
+    def test_per_item_isolation_one_failing_loop_does_not_sink_siblings(self):
+        """One loop that raises leaves an exception INSTANCE in its own
+        slot; the siblings' full result dicts survive (existing par_map
+        item semantics — never a gather-wide cancellation). The goal
+        rides the ask prompt, so the bomb is planted on the round's
+        first model call."""
+        agent = Ranger()
+
+        async def _ask(prompt, **kw):
+            if "bomb" in prompt:
+                raise RuntimeError("kaput")
+            return "a step"
+
+        async def _do(goal, **ov):
+            return "did it"
+
+        # per-command gate counter: deterministic under any interleaving
+        counts = {}
+
+        def _gate(cmd, **kw):
+            counts[cmd] = counts.get(cmd, 0) + 1
+            return counts[cmd] == 3        # red pre-check, red round, green
+
+        calls = [
+            {"method": "until", "args": ["good goal"],
+             "kwargs": {"gate_cmd": "pytest"}},
+            {"method": "until", "args": ["bomb goal"],
+             "kwargs": {"gate_cmd": "flaky"}},
+            {"method": "resolve", "args": ["another"],
+             "kwargs": {"gate_cmd": "lint"}},
+        ]
+        with mock.patch.object(Ranger, "gate", side_effect=_gate), \
+             mock.patch.object(Ranger, "ask_async", side_effect=_ask), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do), \
+             mock.patch.object(Ranger, "_run_async",
+                               return_value="1. plan step"):
+            results = run(agent.par_map(calls, max_concurrency=3))
+        assert isinstance(results[1], RuntimeError) and \
+            "kaput" in str(results[1])
+        assert results[0]["achieved"] is True
+        assert results[0]["iterations"] == 2
+        assert results[0]["steps"] == ["a step", "a step"]
+        assert results[2]["status"] == "PASS"
+
+    def test_dispatch_parity_equals_direct_twin_calls(self):
+        """The per-item result dict equals what until_async/resolve_async
+        return for the same fakes — par_map is transport around the
+        twins, never a fork of their contracts (law 1)."""
+        agent = Ranger()
+        until_agent = Ranger()
+        resolve_agent = Ranger()
+        counts = {}
+
+        def _gate(cmd, **kw):
+            # "a" = until's gate_cmd, "b" = resolve's: per-item counters,
+            # deterministic whether the loops run serially or interleaved
+            counts[cmd] = counts.get(cmd, 0) + 1
+            return counts[cmd] == 3        # red pre, red round 1, green
+
+        with mock.patch.object(Ranger, "gate", side_effect=_gate), \
+             mock.patch.object(Ranger, "ask_async",
+                               side_effect=lambda p, **kw: "a step"), \
+             mock.patch.object(Ranger, "do_async",
+                               side_effect=lambda g, **ov: f"did {g}"), \
+             mock.patch.object(Ranger, "_run_async",
+                               return_value="1. plan step"):
+            direct_until = run(until_agent.until_async(
+                "make tests green", max_iter=5, gate_cmd="a"))
+            direct_resolve = run(resolve_agent.resolve_async(
+                "make tests green", max_iter=5, gate_cmd="b"))
+            results = run(agent.par_map([
+                {"method": "until", "args": ["make tests green"],
+                 "kwargs": {"max_iter": 5, "gate_cmd": "c"}},
+                {"method": "resolve", "args": ["make tests green"],
+                 "kwargs": {"max_iter": 5, "gate_cmd": "d"}},
+            ], max_concurrency=2))
+        assert results[0] == direct_until
+        assert results[1] == direct_resolve
+        assert all(r["iterations"] == 2 for r in results)
+
+    def test_loop_economics_one_ask_one_do_one_gate_per_round(self):
+        """Pinned per item: while iterating, each round is exactly 1
+        ask + 1 do + 1 gate (plus the twin's own one-gate pre-check) —
+        until_async drives that; par_map only supplies the slot."""
+        agent = Ranger()
+
+        async def _do(goal, **ov):
+            counts["rounds"] += 1
+            return "worked"
+
+        counts = {"rounds": 0}
+
+        def _gate(cmd, **kw):
+            counts["gates"] = counts.get("gates", 0) + 1
+            return counts["gates"] > 3      # red pre-check + 3 red rounds
+
+        with mock.patch.object(Ranger, "gate", side_effect=_gate), \
+             mock.patch.object(Ranger, "ask_async",
+                               side_effect=lambda p, **kw: "a step") as ask, \
+             mock.patch.object(Ranger, "do_async", side_effect=_do) as do:
+            res = run(agent.par_map([
+                {"method": "until", "args": ["goal"],
+                 "kwargs": {"gate_cmd": "pytest", "max_iter": 5}},
+            ], max_concurrency=1))
+        assert res[0]["achieved"] is True and res[0]["iterations"] == 3
+        assert ask.await_count == 3          # one ask per round
+        assert do.await_count == 3           # one do per round
+        assert counts["gates"] == 4         # pre-check + one per round
+
+    def test_malformed_loop_kwargs_refuse_before_any_execution(self):
+        """Law 5 at the boundary: bad max_iter/token_budget in a loop
+        spec raises at par_map() call time — NOT an exception instance
+        in a result slot — and spawns nothing."""
+        agent = Ranger(model="m", cwd=".")
+        factory, calls = make_exec_factory()
+
+        specs = [
+            [{"method": "until", "args": ["g"],
+              "kwargs": {"max_iter": "x", "gate_cmd": "true"}}],
+            [{"method": "resolve", "args": ["g"],
+              "kwargs": {"token_budget": -1, "gate_cmd": "true"}}],
+            [{"method": "until", "args": ["g"], "kwargs": {"max_iter": True}}],
+        ]
+        with mock.patch(SPAWN, side_effect=factory), \
+             mock.patch.object(Ranger, "gate") as gate, \
+             mock.patch.object(Ranger, "ask_async") as ask, \
+             mock.patch.object(Ranger, "do_async") as do:
+            for bad in specs:
+                with pytest.raises(ValueError, match="calls\\[0\\]"):
+                    run(agent.par_map(bad, max_concurrency=2))
+        assert calls == []
+        gate.assert_not_called()
+        ask.assert_not_awaited()
+        do.assert_not_awaited()
+
+    def test_fix_spec_is_refused_it_has_no_async_twin(self):
+        agent = Ranger(model="m", cwd=".")
+        with pytest.raises(ValueError, match="method must be one of"):
+            run(agent.par_map([{"method": "fix", "args": ["bug"]}]))
+        assert "fix" not in ranger._ASYNC_TWIN_METHODS
+
+    def test_mixed_fan_out_ask_until_resolve_in_one_call(self):
+        """The real workflow: single-shot and whole loops side by side,
+        one aligned slot each, all completing (issue #20's headline)."""
+        agent = Ranger()
+        counts = {}
+
+        def _gate(cmd, **kw):
+            counts[cmd] = counts.get(cmd, 0) + 1
+            return counts[cmd] == 3        # red pre, red round 1, green
+
+        async def factory(*cmd, **kw):
+            return FakeProc(stdout=b"an answer")
+
+        async def _ask(prompt, **kw):
+            # the until round's ask vs the par_map ask item
+            if "Name ONE concrete" in prompt:
+                return "a step"
+            return "an answer"
+
+        with mock.patch.object(Ranger, "gate", side_effect=_gate), \
+             mock.patch(SPAWN, side_effect=factory), \
+             mock.patch.object(Ranger, "ask_async", side_effect=_ask), \
+             mock.patch.object(Ranger, "_run_async",
+                               return_value="1. plan step"):
+            results = run(agent.par_map([
+                {"method": "ask", "args": ["list failing checks"]},
+                {"method": "until", "args": ["fix the parser"],
+                 "kwargs": {"gate_cmd": "pytest", "max_iter": 3}},
+                {"method": "resolve", "args": ["cover parse()"],
+                 "kwargs": {"gate_cmd": "lint", "max_iter": 3}},
+            ], max_concurrency=3))
+        assert results[0] == "an answer"
+        assert results[1]["achieved"] is True
+        assert results[2]["status"] == "PASS"
 
 
 # --------------------------------------------------------------------- #

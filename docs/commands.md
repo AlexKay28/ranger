@@ -334,13 +334,25 @@ KeyboardInterrupt payload mapping as `until_async`.
 
 ### `par_map(calls, max_concurrency=8) -> list`
 Bounded-concurrency map over independent calls. Each call is a dict with
-`method` (`ask` default, `do`, `write`, `edit`, `search`, `check`), optional
-`args`/`kwargs`, and an optional `agent` (another `Ranger`, defaults to the
-caller). Returns one slot per input, aligned in order: the answer on
-success, or the exception instance that call raised — nothing is swallowed.
+`method` (`ask` default, `do`, `write`, `edit`, `search`, `check`, or
+the loop twins `until` / `resolve`), optional `args`/`kwargs`, and an
+optional `agent` (another `Ranger`, defaults to the caller). Returns
+one slot per input, aligned in order: the answer on success, or the
+exception instance that call raised — nothing is swallowed.
 Every spec is validated **before** any harness is spawned; at most
 `max_concurrency` CLI subprocesses run at once. Cancelling the `par_map`
 awaitable kills all child processes.
+
+The loop vocabulary (issue #20) fans out whole bounded loops onto their
+async twins: `{"method": "until", "args": [goal], "kwargs": {"gate_cmd":
+..., "max_iter": 3}}` dispatches to `until_async(goal, gate_cmd=...,
+max_iter=3)`; `resolve` likewise. The per-item result dict is exactly
+what the twin returns called directly — same honesty rules, same
+per-round economics — and the twin's own budget guards (`max_iter`,
+`token_budget`) also refuse at spec-validation time, before any work
+runs. A failing loop leaves the exception instance in its own slot and
+never cancels its siblings. `fix` is not in the vocabulary (no async
+twin — `attempt` and `refine_with` are out for the same reason).
 
 ```python
 results = asyncio.run(agent.par_map([
@@ -348,6 +360,13 @@ results = asyncio.run(agent.par_map([
     {"method": "ask",   "args": ["list failing checks"]},
     {"method": "check", "args": ["readme mentions license"]},
 ], max_concurrency=3))
+
+loops = asyncio.run(agent.par_map([
+    {"method": "until",   "args": ["make the parser tests pass"],
+     "kwargs": {"gate_cmd": "pytest -q tests/test_parser.py"}},
+    {"method": "resolve", "args": ["cover parse() with tests"],
+     "kwargs": {"gate_cmd": "pytest -q", "max_iter": 2}},
+], max_concurrency=2))      # one full result dict per loop
 ```
 
 ### `gate(command) -> bool`

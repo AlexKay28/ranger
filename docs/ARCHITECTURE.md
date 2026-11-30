@@ -126,7 +126,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      15 files, 515 tests — fully mocked, ~3.5 s
+├── tests/                      15 files, 541 tests — fully mocked, ~3.5 s
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -134,7 +134,7 @@ ranger/
 
 ## Quality posture
 
-- 535 tests <!-- tests:535 -->, well under the enforced 60-second suite
+- 541 tests <!-- tests:541 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

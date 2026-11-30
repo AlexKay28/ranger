@@ -19,6 +19,42 @@ from ._contracts import (_ASYNC_TWIN_METHODS,
 
 from ._backends import _BACKEND_CLASSES  # noqa: E402 (runs reference it)
 
+# par_map loop vocabulary (issue #20): the methods whose specs fan out
+# onto the bounded async loop twins until_async()/resolve_async().
+_PAR_LOOP_METHODS = frozenset({"until", "resolve"})
+
+# The loop twins' own up-front signature guards (issue #26 shapes),
+# mirrored at spec-validation time so a malformed loop spec refuses
+# BEFORE any harness is spawned (law 5). Everything else — gate_cmd,
+# condition, rollback_on_fail, run options — passes through untouched
+# and is validated by the twin itself, exactly as a direct call would:
+# parity, not a fork.
+
+
+# the twins' default max_iter (until_async); used only to validate a
+# spec that omits the kwarg — an absent max_iter is a VALID spec
+_PAR_LOOP_MAX_ITER = 5
+
+
+def _par_loop_error(i: int, kwargs: dict) -> "tuple | None":
+    """(ExceptionClass, message) for malformed twin kwargs; None if good.
+
+    Mirrors `until_async`/`resolve_async`'s real signature guards for the
+    two budget kwargs the twins themselves validate first — a bad value
+    raises the same ValueError here as it would inside the twin, just
+    earlier: at the par_map trust boundary, before any work runs.
+    """
+    mi = kwargs.get("max_iter", _PAR_LOOP_MAX_ITER)
+    if (not isinstance(mi, int) or isinstance(mi, bool) or mi < 0):
+        return (ValueError,
+                f"calls[{i}]: max_iter must be an int >= 0, got {mi!r}")
+    tb = kwargs.get("token_budget")
+    if tb is not None and (not isinstance(tb, int) or isinstance(tb, bool)
+                           or tb < 1):
+        return (ValueError,
+                f"calls[{i}]: token_budget must be a positive int, got {tb!r}")
+    return None
+
 
 class CommandsMixin:
     """Mixin — composed into ranger.Ranger (no bases)."""
@@ -644,6 +680,12 @@ class CommandsMixin:
             return (TypeError, f"calls[{i}]: args must be a list, got {args!r}")
         if not isinstance(kwargs, dict):
             return (TypeError, f"calls[{i}]: kwargs must be a dict, got {kwargs!r}")
+        if method in _PAR_LOOP_METHODS:
+            # loop specs: the twin's own budget guards refuse up front
+            # (law 5) — before a single harness subprocess is spawned
+            loop_err = _par_loop_error(i, kwargs)
+            if loop_err is not None:
+                return loop_err
         if not hasattr(agent, twin):
             return (TypeError,
                     f"calls[{i}]: agent has no {twin} — a Ranger is required")
@@ -676,9 +718,24 @@ class CommandsMixin:
 
         Each call is a dict. Keys:
           - ``method``: an async-twin name — ``ask`` (default), ``do``,
-            ``write``, ``edit``, ``search`` or ``check``;
-          - ``args`` / ``kwargs``: passed to that twin (default: none);
+            ``write``, ``edit``, ``search``, ``check``, or one of the
+            bounded loop twins ``until`` / ``resolve`` (issue #20);
+          - ``args`` / ``kwargs``: passed to that twin (default: none) —
+            a loop spec like ``{"method": "until", "args": [goal],
+            "kwargs": {"gate_cmd": "python -m pytest -q"}}``,
+            for example, dispatches to ``until_async(goal, ...)``;
           - ``agent``: optional OTHER Ranger — defaults to this one.
+
+        The loop vocabulary fans out whole bounded loops: one spec per
+        loop, one aligned result slot per spec, and the per-item result
+        dict is byte-identical to calling the twin directly — same
+        pre-checks, same ``budget_exhausted`` honesty, same economics
+        (1 ask + 1 do + 1 gate per round, driven by the twin itself).
+        The budget kwargs the twins guard up front (``max_iter``,
+        ``token_budget``) are validated at spec time too, so a
+        malformed loop spec refuses before any harness is spawned.
+        ``fix`` is NOT in the vocabulary (no async twin, like
+        ``attempt``/``refine_with``) — a ``fix`` spec raises ValueError.
 
         Returns a list aligned with ``calls``: the answer on success,
         or the exception instance that call raised (honest per-item
@@ -692,7 +749,9 @@ class CommandsMixin:
 
             results = asyncio.run(agent.par_map([
                 {"method": "search", "args": ["parseSQL defined"]},
-                {"method": "ask", "args": ["list failing checks"]},
+                {"method": "until", "args": ["make the tests pass"],
+                 "kwargs": {"gate_cmd": "python -m pytest -q",
+                            "max_iter": 3}},
                 {"method": "check", "args": ["readme mentions license"]},
             ]))
         """
