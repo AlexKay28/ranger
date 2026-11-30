@@ -21,6 +21,7 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | [`monitoring/`](monitoring/) | `project_health.py` | Read-only test status, actionable risks, telemetry | 1 + gate |
 | | `controls.py` | Gates, checks, bounded loops, stats, modes, skills, context | ~6 |
 | | `cost_control.py` | `quote()` a run before paying, trim recall, read `agent.costs` | 2 + quote (free) |
+| | `audit_trail.py` | Opt-in `run_log` JSONL audit: one honest record per completed run and gate | loop + gate |
 | [`agent-reasoning/`](agent-reasoning/) | `research_and_plan.py` | Evidence-gathering agent scripts an AI writes for one task: research (search), plan(), red-teamed by second_opinion+challenge | ~5 |
 | | `verify_claims.py` | Deep-research pass thin-wrapping agent.verify_claims(): verdict table, honest exit code | 1 + k checks |
 | | `micro_task.py` | Micro-task resolver with the honest protocol: pre-flight, compound gate, tri-state report; `--attempt` switches until() to single-shot attempt() | 1-7 (attempt mode: 1-3) |
@@ -51,6 +52,9 @@ python examples/agent-reasoning/verify_claims.py /path/to/project "the config pa
 
 # price a run before paying for it; the quote itself costs zero tokens
 python examples/monitoring/cost_control.py /path/to/project
+
+# durable evidence of WHAT ran: the opt-in JSONL run audit trail
+python examples/monitoring/audit_trail.py /path/to/project
 ```
 
 Examples deliberately use only shipped API — anything marked planned in

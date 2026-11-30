@@ -111,11 +111,12 @@ ranger/
 │   ├── multiagent/             two-agent interaction patterns
 │   ├── backends/               harness adapters, parallel search
 │   └── README.md               the organized index (every file is main-guarded)
-├── ranger/                     the package — 11 modules:
+├── ranger/                     the package — 12 modules:
 │   ├── __init__.py             slim core: class assembly, ctor, mock seams, exports
 │   ├── _contracts.py           frozen prompts + verdict grammars (law 2)
 │   ├── _backends.py            5 CLI adapters + register_backend() (labeled seam)
 │   ├── _engine.py              transport engine: validate → compose → spawn → complete
+│   ├── _runlog.py              opt-in run_log audit trail: one JSONL record per completed run
 │   ├── _commands.py            23 command wrappers, async twins, par_map, with_config
 │   ├── _loops.py               until/attempt/resolve/fix (+ _async twins) on one bounded skeleton
 │   ├── _multi.py               review/challenge/second_opinion/refine_with/verify_claims
@@ -126,7 +127,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      15 files, 541 tests — fully mocked, ~3.5 s
+├── tests/                      16 files, 563 tests — fully mocked, ~3.5 s
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -134,7 +135,7 @@ ranger/
 
 ## Quality posture
 
-- 541 tests <!-- tests:541 -->, well under the enforced 60-second suite
+- 563 tests <!-- tests:563 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

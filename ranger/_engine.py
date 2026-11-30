@@ -14,6 +14,8 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     RangerTimeout, RangerHarnessError, UI_NOTE_CLIP,
                     UI_RETRY_CLIP, RECALL_MSG_OVERHEAD, KILL_WAIT_S,
                     SECONDS_PER_MIN, RUN_NOTE_CLIP)
+from ._runlog import (append_run_log, append_run_log_best_effort,
+                      costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
 
 # direct binding, deliberately NOT subprocess.Popen: the sync transport
@@ -175,6 +177,56 @@ class EngineMixin:
         opts.update({k: v for k, v in ov.items() if k in _RUN_KEYS})
         return opts
 
+    def _run_record(self, prep: dict, status: str,
+                    error: "str | None" = None) -> "dict | None":
+        """One honest audit record for an agent run; None when off.
+
+        The record digests the rendered prompt (char count + SHA-256
+        prefix — never the text), names the backend/model and carries
+        the per-run costs delta; `last_gate` rides along when a gate
+        verdict exists at record time (loop rounds), and an error run
+        names its exception class instead of guessing a status.
+        """
+        if prep["o"].get("run_log") is None:
+            return None
+        record = {
+            "ts": utc_now_iso(),
+            "label": prep["label"],
+            "backend": prep["backend"],
+            "model": prep["o"]["model"],
+            "prompt_chars": len(prep["full_prompt"]),
+            "prompt_sha": digest_prefix(prep["full_prompt"]),
+            "status": status,
+            "costs_delta": costs_delta(prep["costs_before"], self._costs),
+        }
+        if error is not None:
+            record["error"] = error
+        gate_ev = getattr(self, "_gate_last", None)
+        if gate_ev is not None:
+            record["last_gate"] = {"ok": gate_ev[0], "output": gate_ev[1]}
+        return record
+
+    def _run_log_ok(self, prep: dict) -> None:
+        """append_run_log for a COMPLETED run — refusals propagate.
+
+        A run_log whose parent directory is missing fails the run
+        here (law 5): the append is the completion seam itself, so a
+        refused record means a refused run — never a silent skip.
+        """
+        record = self._run_record(prep, "ok")
+        if record is not None:
+            append_run_log(prep["o"]["run_log"], record)
+
+    def _run_log_error(self, prep: dict, exc: BaseException) -> None:
+        """Best-effort error record for a refused/errored run.
+
+        The original exception keeps traveling untouched: a broken
+        run_log must never mask why the run actually failed.
+        """
+        record = self._run_record(prep, "error", type(exc).__name__)
+        if record is not None:
+            append_run_log_best_effort(prep["o"]["run_log"], record)
+
     @staticmethod
     def _effective_agent_mode(opts: dict, ov: dict):
         """Per-call agent/mode beats ctor mode beats ctor agent (law 4)."""
@@ -200,6 +252,30 @@ class EngineMixin:
         if not isinstance(evidence, bool):
             raise ValueError(
                 f"evidence must be a bool, got {evidence!r}")
+
+    @staticmethod
+    def _validate_run_log(run_log) -> None:
+        """run_log: None (off) or a non-empty JSONL path (str | Path).
+
+        Law-5 validation at the shared options seam, before any
+        snapshot/agent work: non-path types, empty values and the
+        literal "None"/"null" strings (a `run_log="None"` typo must
+        not quietly create a file named None) refuse here. A path whose
+        PARENT DIRECTORY does not exist passes — that honest
+        RangerError fires at the first append attempt (ranger never
+        creates the directory; see `_runlog.append_run_log`).
+        """
+        if run_log is None:
+            return
+        if not isinstance(run_log, (str, Path)):
+            raise ValueError(
+                f"run_log must be a non-empty JSONL file path "
+                f"(str | Path) or None, got {run_log!r}")
+        text = str(run_log).strip()
+        if not text or text.lower() in ("none", "null"):
+            raise ValueError(
+                f"run_log must be a non-empty JSONL file path "
+                f"(str | Path) or None, got {run_log!r}")
 
     @staticmethod
     def _validate_ov_keys(ov: dict) -> None:
@@ -230,6 +306,7 @@ class EngineMixin:
             {k: getattr(self, k) for k in _RUN_KEYS}, ov)
         self._validate_skills_budget(opts.get("skills_budget"))
         self._validate_evidence(opts.get("evidence"))
+        self._validate_run_log(opts.get("run_log"))
         # the env_deny rail validates here too, so even a mutating
         # command refuses a malformed spec before any snapshot
         _normalize_env_names("env_deny", opts.get("env_deny"))
@@ -420,6 +497,10 @@ class EngineMixin:
             "use_memory": use_memory,
             "retries": int(opts.get("retries") or 0),
             "timeout": opts["timeout"],
+            # the audit trail's costs delta baseline — captured at prep
+            # so the per-run costs_delta in a run_log record covers
+            # exactly this run (sync and async complete on this prep)
+            "costs_before": dict(self._costs),
         }
 
     def _spawn_sync(self, cmd, o, prep, _finish):
@@ -562,6 +643,11 @@ class EngineMixin:
         if use_memory:
             self.context.append({"role": "user", "content": prep["prompt"]})
             self.context.append({"role": "assistant", "content": answer})
+        # the audit seam: one honest JSONL record per completed run,
+        # BOTH transports land here. Last act of the seam on purpose —
+        # the costs_delta it records must see the ledger AFTER the
+        # merge, a memory record and the append cannot interleave
+        self._run_log_ok(prep)
         return answer
 
     def _sync_transport(self, cmd, o, prep, _finish):
@@ -635,7 +721,14 @@ class EngineMixin:
             # the child's whole session; print an honest ✗ line and
             # propagate — the finally clause below retires the spinner (a
             # leaked spinner thread ticks forever, wedging notebooks' stderr)
+            # no run_log record: an interrupted run never completed
             _finish("✗", "red", "interrupted by user")
+            raise
+        except RangerError as exc:
+            # a refused/errored run is audit evidence too: one honest
+            # error record naming the exception class, best-effort so a
+            # broken log never masks the original failure (law 5)
+            self._run_log_error(prep, exc)
             raise
         finally:
             # fires on EVERY exit path — success, error, interrupt — so the
@@ -699,8 +792,15 @@ class EngineMixin:
             stdout, _stderr = await self._async_transport(cmd, o, prep)
             return self._complete_run(prep, stdout, t0)
         except asyncio.CancelledError:
+            # cancelled before completion — no run_log record: an
+            # interrupted run never completed (mirrors KeyboardInterrupt)
             _LOG.debug("run_async cancelled · label=%s duration=%.2fs",
                        label, time.time() - t0)
+            raise
+        except RangerError as exc:
+            # the async twin of the sync seam's error record — one
+            # honest best-effort record, then the exception travels on
+            self._run_log_error(prep, exc)
             raise
         finally:
             _LOG.debug("run_async finish · label=%s model=%s duration=%.2fs",

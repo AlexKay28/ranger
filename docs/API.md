@@ -99,6 +99,7 @@ ranger.Ranger(
 | `skills_budget` | `None` (per-call / `with_config`, no ctor param) | opt-in cap (chars) per skill file INLINED into the prompt (codex/claude/openhands); native file-attachment backends (opencode, pi) send full files through their own channel — unaffected. A clipped excerpt ends with a marker naming the full file path. `agent.with_config(skills_budget=...)` keeps it as a policy |
 | `evidence` | `None` (per-call / `with_config`, no ctor param) | opt-in richer `check()` return: with `evidence=True`, `check()` / `check_async()` return `{"ok": bool, "evidence": str}` — the one short evidence line the frozen prompt allows after the YES/NO verdict — instead of the bare bool. Inert for every other command |
 | `env_deny` | `None` (per-call / `with_config`, no ctor param) | child-env safety rail: list of environment NAMES removed from the spawned harness CLI's environment, stripped AFTER the `env=` overlay — an explicit `env={"NAME": ...}` cannot smuggle a denied name back in. Names absent from the environment are silent no-ops. Applies to the harness child runs (sync and async twins); `gate()` and ranger's own git plumbing keep today's env. Like `skills_budget`/`evidence` there is no ctor keyword (the ctor sits at its parameter budget), so keep a policy with `with_config(env_deny=[...])` or assign the attribute |
+| `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
@@ -153,8 +154,8 @@ Every command method (`ask`, `summarize`, `read`, `write`, `do`, `edit`, `search
 that single call only — **except `cwd`**, which is agent identity and is
 constructor/`with_config`-only. Unknown keywords raise `TypeError`
 immediately — typos fail loudly, never silently — and bad option
-values (`effort`, `evidence`, `skills_budget`, rail specs, `dry_run`)
-are refused just as early: the mutating commands and the loops
+values (`effort`, `evidence`, `skills_budget`, `run_log`, rail specs,
+`dry_run`) are refused just as early: the mutating commands and the loops
 (`do`/`write`/`edit`/`until`/`attempt`/`resolve`/`fix`) validate keys
 AND values before any git probe or auto-snapshot, so a doomed call
 never leaves a phantom snapshot ref behind. Priority rules:
@@ -193,7 +194,7 @@ Returns a **copy** of the agent with settings overridden (the original is
 untouched). Accepts every constructor run-setting plus `cwd` (normalized to
 an absolute path; `cwd=None` restores the process-cwd default) and the
 per-call run options (`memory_budget`, `skills_budget`, `dry_run`,
-`evidence`, `env_deny`) — everything in `_RUN_KEYS`. Unknown keys raise
+`evidence`, `env_deny`, `run_log`) — everything in `_RUN_KEYS`. Unknown keys raise
 `TypeError`. The copy takes a
 **snapshot** of `context` and `last` — the two agents' histories diverge
 from the copy point on. Per-agent mutable state is never shared either:
@@ -354,7 +355,9 @@ result = agent.check("the server binds 8080", evidence=True)
 The model-free sibling of `check`: runs a shell command in the agent cwd
 and returns `exit_code == 0`. Timeout (default: the agent's `timeout`)
 returns `False`. Pure `subprocess` — never recorded into context, never
-costs tokens.
+costs tokens. With a `run_log` policy active, each completed gate
+evaluation appends its own audit record (the command digested like a
+prompt — never the text; see [Run audit log](#run-audit-log)).
 
 ### `until(goal, max_iter=5, gate_cmd=None, condition=None, rollback_on_fail=False, token_budget=None, **ov) -> dict`
 
@@ -576,6 +579,81 @@ for r in results:
 | `context_compact()` | Replaces the whole history with one `{"role": "system", "content": digest}` message — future runs recall a bounded summary. | `str` digest |
 | `context_clear()` | Wipes the recorded context. | the previous list |
 | `quote(prompt, label="run", **ov)` | Prices a run before paying: composes the exact prompt the matching run would send (same seam, zero spawns, no state change) and measures it. `segments` splits the bill into `request`/`recall`/`grants`/`effort`/`other`; `est_tokens_in` rounds chars/4 (an estimate, not a bill). A bad spec raises here, for free. | dict, see [commands.md](commands.md) |
+
+## Run audit log
+
+`agent.costs` is cumulative and `agent.last` is one deep — after a
+multi-day loop session there was no durable evidence of WHAT ran.
+`run_log=<path>` (optional JSONL file; per call, `with_config` policy,
+or the instance attribute) fixes that: every **completed** run appends
+exactly one record — agent runs on BOTH transports (sync and async
+twins, so every `until`/`resolve`/`fix` round records itself) plus
+every completed `gate()` evaluation. Interrupted runs never complete,
+so they record nothing (same honesty as the costs ledger).
+
+```json
+{"ts": "2026-11-30T09:12:03.140617+00:00", "label": "do",
+ "backend": "opencode", "model": "openrouter/anthropic/claude-sonnet-4.5",
+ "prompt_chars": 4021, "prompt_sha": "6f1d0c9ee3ab45d77",
+ "status": "ok",
+ "costs_delta": {"calls": 1, "chars_in": 4021, "chars_out": 511,
+                 "tokens_in": null, "tokens_out": null, "wall_s": 12.34},
+ "last_gate": {"ok": false, "output": "2 failed"}}
+```
+
+- `prompt_chars` is the **rendered** prompt (recall block, grants,
+  skill bodies and directives included) and `prompt_sha` its 16-char
+  SHA-256 prefix — a digest ONLY, never the text. The log must never
+  leak prompt contents (prompts embed code, file bodies, caller
+  prose); for `gate` records the digested text is the command line,
+  for the same reason. Set `memory=False` and no skills to make the
+  digest track your exact prompt.
+- `status` is `"ok"` for a completed run, `"error"` for one that
+  refused/errored (timeout, harness failure, contract refusal) — the
+  `error` field then names the exception class (e.g.
+  `"RangerTimeout"`); `costs_delta` honestly reports zeros on such
+  runs. A red gate is a *completed* evaluation: `"status": "ok"` with
+  `"ok": false`.
+- `last_gate` appears when a gate verdict exists at record time
+  (`self._gate_last` — loops set it before every agent run of the
+  next round); `gate` records carry `ok` instead.
+- `costs_delta` is `agent.costs`-shaped, after minus before, per run.
+- Appendix semantics: open `"a"`, one write, flush + fsync —
+  concurrent agents appending to one shared file stay line-atomic,
+  and a crashed process cannot tear a record.
+- ranger never reads the log back (it is evidence for YOUR tools, not
+  runtime state — law 4) and applies no schema migration.
+
+Refusals (law 5), all pinned by mocked tests:
+
+- A bad value (`42`, `""`, `"None"`…) raises `ValueError` at the shared
+  options seam — before any snapshot or agent work, exactly like other
+  run options.
+- A missing PARENT DIRECTORY raises `RangerError` at the first append
+  attempt and fails the run/gate call: ranger **refuses to create the
+  directory** (a typo'd path must never silently sprout directories).
+  Create the directory first.
+- With `run_log` unset nothing is opened, created or written anywhere.
+
+```python
+import ranger
+from pathlib import Path
+
+Path("audit").mkdir(exist_ok=True)   # ranger refuses to create the parent
+agent = ranger.Ranger(cwd=".", timeout=180) \
+    .with_config(run_log="audit/session.jsonl")
+
+agent.until("make tests green", gate_cmd="python -m pytest -q",
+            max_iter=5)
+
+# one JSON object per line — your tools, your reads (ranger never does)
+for line in Path("audit/session.jsonl").read_text().splitlines():
+    print(json.loads(line)["label"])
+```
+
+Relative paths resolve against the Python process's working
+directory, not the agent's `cwd` (the log is the CALLER's artifact).
+`examples/monitoring/audit_trail.py` is a runnable walkthrough.
 
 ## Costs — the cumulative ledger
 
