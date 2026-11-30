@@ -126,19 +126,21 @@ class LoopsMixin:
         """One mechanical verdict on the async seam — twin of _verdict().
 
         The gate keeps its BLOCKING subprocess seam exactly as today
-        (no thread executor, no second transport): the async call twins
-        (`do_async`, `check_async`) likewise run their sync helpers
-        inline — `_check_do_after`, `_check_result` — so `_gate_ev`
-        rides the same `ranger._engine._Popen`-adjacent subprocess
-        seam here too. Only the agent verdicts (`condition` / the
-        check fallback) move to `check_async`, because only those are
-        model calls. Returns (ok, last_gate_dict) with the identical
+        (no thread executor, no second transport) — `_gate_ev` rides
+        the same `ranger._engine._Popen`-adjacent subprocess seam here
+        too. `check_async` runs its sync verdict shaping inline;
+        `do_async` (issue #46) keeps the identical rails subprocess
+        calls but runs them off the event loop via `asyncio.to_thread`,
+        serialized per agent while its rails are active. Only the
+        agent verdicts (`condition` / the check fallback) move to
+        `check_async`, because only those are model calls. Returns
+        (ok, last_gate_dict) with the identical
         shape: {"kind", "ok", "output"} (+ "parts" for gate lists).
         """
         if gate_cmd is not None:
-            # blocking, by parity with the sync loop and the other
-            # twins' inline post-checks — a gate spawn is a shell run,
-            # never a harness CLI call
+            # blocking, by parity with the sync loop — a gate spawn is
+            # a shell run, never a harness CLI call (do_async's rails
+            # git helpers are the to_thread exception, not this seam)
             ok, out, parts = self._gate_evidence(gate_cmd,
                                                  timeout=ov.get("timeout"))
             last_gate = {"kind": "gate_cmd", "ok": ok, "output": out}
@@ -522,9 +524,9 @@ class LoopsMixin:
         goal, the planned step and the latest gate diagnostic travel
         with do_async() too. The `gate_cmd` verdict keeps the
         BLOCKING subprocess seam exactly as the sync path runs it (no
-        thread executor — the same inline-blocking parity `do_async`
-        and `check_async` apply to their own sync post-check helpers).
-        One round = one ask + one do + one gate, unchanged economics.
+        thread executor; `do_async`'s own rails helpers — the identical
+        git calls — run off the loop via `asyncio.to_thread`, issue
+        #46). One round = one ask + one do + one gate, unchanged economics.
 
         Honesty rules, mirrored one for one (law 3: budgets never
         fabricate success): the vacuous-green pre-check runs before any
@@ -812,9 +814,9 @@ class LoopsMixin:
         `_prepare_run` seam keeps the argv identical, law 1), then at
         most `max_iter` do→verdict rounds whose model calls await
         `do_async` / `check_async`. The `gate_cmd` verdict keeps the
-        BLOCKING subprocess seam exactly as the sync path runs it —
-        the same inline-blocking parity `do_async`/`check_async` apply
-        to their own sync post-check helpers; no thread executor.
+        BLOCKING subprocess seam exactly as the sync path runs it — no
+        thread executor; `do_async`'s rails helpers stay the identical
+        git calls, run off the loop via `asyncio.to_thread` (#46).
 
         status is exactly "ALREADY_GREEN" | "PASS" | "FAILED";
         max_iter=0 is a valid zero-round budget (FAILED up front, no

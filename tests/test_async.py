@@ -12,7 +12,12 @@ Pinned contracts:
 import asyncio
 import inspect
 import os
+import shutil
 import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -20,7 +25,7 @@ import pytest
 import ranger
 from ranger import Ranger, RangerError, RangerHarnessError, RangerTimeout
 
-from _fakes import FakePopen
+from _fakes import FakePopen, git_sub
 
 RANGER_MOD = "ranger.subprocess"
 SPAWN = "asyncio.create_subprocess_exec"
@@ -1186,6 +1191,283 @@ class TestResolveAsyncTwin:
 
 # --------------------------------------------------------------------- #
 # costs ledger on the async path (issue #6, shared with the sync path)
+
+# --------------------------------------------------------------------- #
+# issue #46: do rails leave the event loop + railed do()s serialize
+# per agent — a faked git seam that SLEEPS proves the loop stays free,
+# a sequenced porcelain script pins away the baseline cross-talk, and
+# a real-git repo pins the whole section against genuine porcelain.
+
+class TestDoRailsOffTheLoopAndSerialized:
+    """do_async's rails machinery (the `_guard_do` rev-parse + porcelain
+    baseline, `_auto_snapshot`, `_check_do_after`'s delta) runs in a
+    worker thread via `asyncio.to_thread` — the identical subprocess
+    calls, off the loop — and with rails active the WHOLE section
+    (baseline -> run -> post-check) serializes on a per-agent lock."""
+
+    @staticmethod
+    def _scripted_git(statuses, calls=None):
+        """Blocking `ranger.subprocess.run` double: rev-parse answers
+        /repo, `status` pops the scripted -z replies in call order
+        (the last repeats if the script runs dry)."""
+        def fake(cmd, **kw):
+            if calls is not None:
+                calls.append(list(cmd))
+            if cmd[0] != "git":
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="did it\n", stderr="")
+            sub = git_sub(cmd)
+            if sub == "rev-parse":
+                reply = "/repo\n"
+            else:
+                reply = statuses.pop(0) if statuses else ""
+            return subprocess.CompletedProcess(cmd, 0, stdout=reply,
+                                               stderr="")
+        return fake
+
+    def test_concurrent_ask_not_blocked_while_do_rails_sleep(self):
+        """A railed do's git I/O sleeps in the rails thread; a sibling
+        ask item must reach its own spawn and answer WITHOUT waiting
+        for a single blocking git call to return."""
+        agent = Ranger(model="m", cwd="/repo", allow=["src/**"])
+        rails_entered = threading.Event()
+        windows = []          # (start, end) monotonic per git call
+
+        def sleepy_git(cmd, **kw):
+            if cmd[0] != "git":
+                return subprocess.CompletedProcess(cmd, 0, stdout="",
+                                                    stderr="")
+            t0 = time.monotonic()
+            rails_entered.set()
+            time.sleep(0.3)                      # the loop-blocking villain
+            windows.append((t0, time.monotonic()))
+            sub = git_sub(cmd)
+            reply = "/repo\n" if sub == "rev-parse" else ""
+            return subprocess.CompletedProcess(cmd, 0, stdout=reply,
+                                               stderr="")
+
+        async def harness(*cmd, **kw):
+            if "railed goal" in cmd[-1]:
+                return FakeProc(stdout=b"did the railed work")
+            return FakeProc(stdout=b"a quick sibling answer")
+
+        async def scenario():
+            do_task = asyncio.ensure_future(
+                agent.do_async("railed goal"))
+            while not rails_entered.is_set():
+                await asyncio.sleep(0.01)     # let the rails thread engage
+            answer = await agent.ask_async("quick sibling")
+            answer_done = time.monotonic()
+            report = await do_task
+            return answer, answer_done, report
+
+        with mock.patch(SPAWN, side_effect=harness), \
+             mock.patch(f"{RANGER_MOD}.run", side_effect=sleepy_git):
+            answer, answer_done, report = run(scenario())
+        assert answer == "a quick sibling answer"
+        assert report == "did the railed work"
+        # the ask finished WHILE the first rails git call was still
+        # asleep — the loop was never held hostage by the seam
+        assert windows and answer_done < windows[0][1]
+        assert len(windows) == 3   # rev-parse + baseline + post-check
+
+    def test_concurrent_railed_dos_serialize_no_false_violation(self):
+        """The cross-talk repro, pinned: do#1 (slow, in-rails) is
+        mid-flight when a sibling railed do#2 runs whose round leaves
+        an out-of-rails path. Under per-agent serialization do#1's
+        post-check never sees do#2's mutation — it completes clean —
+        and do#2 gets the honest violation naming its own path."""
+        agent = Ranger(model="m", cwd="/repo", allow=["src/**"])
+        statuses = ["", "", "", "?? stray.txt\x00"]
+
+        async def harness(*cmd, **kw):
+            # rogue-first dispatch: memory recall embeds the EARLIER
+            # exchange (including "slow safe goal") into the rogue's
+            # prompt, but never the other way around
+            if "rogue goal" in cmd[-1]:
+                return FakeProc(stdout=b"did the rogue work")
+            await asyncio.sleep(0.2)          # do#1 stays mid-flight
+            return FakeProc(stdout=b"did the slow work")
+
+        async def scenario():
+            return await asyncio.gather(
+                agent.do_async("slow safe goal"),
+                agent.do_async("rogue goal"),
+                return_exceptions=True)
+
+        with mock.patch(SPAWN, side_effect=harness), \
+             mock.patch(f"{RANGER_MOD}.run",
+                        side_effect=self._scripted_git(statuses)):
+            slow, rogue = run(scenario())
+        assert slow == "did the slow work"    # NO false rail violation
+        assert isinstance(rogue, RangerError)
+        assert "stray.txt" in str(rogue)
+        assert "outside the safety rails" in str(rogue)
+
+    def test_with_config_clone_queues_on_the_same_rails_lock(self):
+        """A configured variant IS the same agent for rails purposes:
+        its railed do sections serialize with the original's, or the
+        clone would be a cross-talk escape hatch."""
+        agent = Ranger(model="m", cwd="/repo", allow=["src/**"])
+        clone = agent.with_config(timeout=30)
+        statuses = ["", "", "", "?? stray.txt\x00"]
+
+        async def harness(*cmd, **kw):
+            if "rogue goal" in cmd[-1]:   # rogue-first (see the note above)
+                return FakeProc(stdout=b"did the rogue work")
+            await asyncio.sleep(0.2)
+            return FakeProc(stdout=b"did the slow work")
+
+        async def scenario():
+            return await asyncio.gather(
+                agent.do_async("slow safe goal"),
+                clone.do_async("rogue goal"),
+                return_exceptions=True)
+
+        with mock.patch(SPAWN, side_effect=harness), \
+             mock.patch(f"{RANGER_MOD}.run",
+                        side_effect=self._scripted_git(statuses)):
+            slow, rogue = run(scenario())
+        assert slow == "did the slow work"
+        assert isinstance(rogue, RangerError)
+        assert "stray.txt" in str(rogue)
+
+    def test_cancelling_par_map_during_rails_is_prompt(self):
+        """Cancelling the par_map awaitable while a rails git call is
+        (sleeping) in flight must arrive at the next await — not after
+        the blocking subprocess returns. Fully mocked seam."""
+        agent = Ranger(model="m", cwd="/repo", allow=["src/**"])
+        rails_entered = threading.Event()
+        times = {}
+
+        def slow_git(cmd, **kw):
+            if cmd[0] != "git":
+                return subprocess.CompletedProcess(cmd, 0, stdout="",
+                                                    stderr="")
+            rails_entered.set()
+            time.sleep(0.5)                       # would-be 60s hang, shrunk
+            times["git_end"] = time.monotonic()
+            sub = git_sub(cmd)
+            reply = "/repo\n" if sub == "rev-parse" else ""
+            return subprocess.CompletedProcess(cmd, 0, stdout=reply,
+                                               stderr="")
+
+        async def harness(*cmd, **kw):            # pragma: no cover
+            return FakeProc(stdout=b"never reached")
+
+        async def scenario():
+            task = asyncio.ensure_future(agent.par_map(
+                [{"method": "do", "args": ["railed goal"]}],
+                max_concurrency=1))
+            while not rails_entered.is_set():
+                await asyncio.sleep(0.01)
+            times["cancel"] = time.monotonic()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            times["cancelled"] = time.monotonic()
+
+        with mock.patch(SPAWN, side_effect=harness), \
+             mock.patch(f"{RANGER_MOD}.run", side_effect=slow_git):
+            run(scenario())
+        assert times["cancelled"] < times["git_end"]
+        assert times["cancelled"] - times["cancel"] < 0.25
+
+    def test_solo_railed_do_async_git_sequence_matches_sync(self):
+        """Solo byte-identity: same rails, same scripted git replies and
+        the same harness answer — the twin's rails helper call ORDER and
+        argv equal the sync path's, and the report is the same."""
+        sync_agent = Ranger(model="m", cwd="/repo", allow=["src/**"])
+        async_agent = Ranger(model="m", cwd="/repo", allow=["src/**"])
+        sync_calls, async_calls = [], []
+        harness_reply = FakePopen(stdout="did it\n")
+
+        with mock.patch(f"{RANGER_MOD}.run",
+                        side_effect=self._scripted_git(
+                            ["", " M src/ok.py\x00"], sync_calls)), \
+             mock.patch("ranger._engine._Popen",
+                        return_value=harness_reply):
+            sync_report = sync_agent.do("goal")
+
+        async def harness(*cmd, **kw):
+            return FakeProc(stdout=b"did it\n")
+
+        with mock.patch(SPAWN, side_effect=harness), \
+             mock.patch(f"{RANGER_MOD}.run",
+                        side_effect=self._scripted_git(
+                            ["", " M src/ok.py\x00"], async_calls)):
+            async_report = run(async_agent.do_async("goal"))
+        assert sync_report == async_report == "did it"
+        assert sync_calls == async_calls   # same git argv, same order
+
+    def test_railed_do_async_rebuilds_its_lock_for_a_second_loop(self):
+        """Python 3.9 binds asyncio prims to the loop current at
+        CONSTRUCTION time (the #19 CI rule): the SAME Ranger railed-
+        do_async'd under TWO asyncio.run() loops must rebuild its
+        rails lock per loop — never inherit one bound to a dead loop."""
+        agent = Ranger(model="m", cwd="/repo", deny=["**/secrets*"])
+        loops = []
+
+        async def harness(*cmd, **kw):
+            return FakeProc(stdout=b"did it\n")
+
+        for _ in range(2):
+            with mock.patch(SPAWN, side_effect=harness), \
+                 mock.patch(f"{RANGER_MOD}.run",
+                            side_effect=self._scripted_git(["", ""])):
+                assert run(agent.do_async("railed goal")) == "did it"
+            loops.append(agent._rails_state["loop"])
+        assert loops[0] is not None and loops[0] is not loops[1]
+
+
+class TestRealGitRailedDoSerialization:
+    """The #46 section pinned against REAL git porcelain (the
+    test_safety.py live-git pattern): a throwaway repo, only the
+    harness spawn faked — the rogue round writes the out-of-rails
+    path on disk, and the serialization keeps it out of the slow
+    sibling's baseline/delta pair."""
+
+    def _repo(self) -> str:
+        path = tempfile.mkdtemp(prefix="ranger-issue46-")
+
+        def git(*args):
+            subprocess.run(["git", "-C", path, *args], check=True,
+                           capture_output=True)
+        git("init", "-q")
+        (Path(path) / "tracked.txt").write_text("committed\n")
+        git("add", "-A", "--")
+        git("-c", "user.email=t@example.com", "-c", "user.name=T",
+            "commit", "-q", "-m", "seed")
+        return path
+
+    def test_concurrent_railed_dos_no_false_violation_real_git(self):
+        repo = self._repo()
+        try:
+            agent = Ranger(cwd=repo, model="m", allow=["src/**"])
+
+            async def harness(*cmd, **kw):
+                if "rogue goal" in cmd[-1]:
+                    # rogue-first: do#2's round really writes outside src/**
+                    (Path(repo) / "stray.txt").write_text("rogue\n")
+                    return FakeProc(stdout=b"did the rogue work")
+                await asyncio.sleep(0.2)  # do#1 stays mid-flight
+                return FakeProc(stdout=b"did the slow work")
+
+            async def scenario():
+                return await asyncio.gather(
+                    agent.do_async("slow safe goal"),
+                    agent.do_async("rogue goal"),
+                    return_exceptions=True)
+
+            with mock.patch(SPAWN, side_effect=harness):
+                slow, rogue = run(scenario())
+            assert slow == "did the slow work"
+            assert isinstance(rogue, RangerError)
+            assert "stray.txt" in str(rogue)
+            assert (Path(repo) / "stray.txt").is_file()  # LEFT MUTATED
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
 
 class TestAsyncCostsLedger:
 

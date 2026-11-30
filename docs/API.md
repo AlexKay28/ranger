@@ -785,7 +785,11 @@ counterparts, because both paths run literally the same preparation
 methods remain the primary API.
 
 - `ask_async(prompt, **ov) -> str` — twin of `ask()`
-- `do_async(goal, **ov) -> str` — twin of `do()`
+- `do_async(goal, **ov) -> str` — twin of `do()`; with rails active the
+  blocking git helpers (baseline snapshot, auto-snapshot, post-run
+  delta) run off the event loop in a worker thread (`asyncio.to_thread`)
+  and **one railed do runs at a time per agent** — see the do-rails
+  concurrency contract below; solo calls stay byte-identical to `do()`
 - `search_async(goal, **ov) -> str` — twin of `search()`
 - `write_async(task, path=None, **ov) -> str` — twin of `write()`; same
   "file must exist afterwards" post-check
@@ -811,9 +815,19 @@ The loop twins reuse the ONE bounded skeleton that drives the sync
 loops, so rounds counting, budget guarding and interrupt honesty are
 defined in a single place (a twin can never fork them, law 1). The
 `gate_cmd` verdict keeps the **blocking subprocess seam** exactly as
-the sync path runs it — the same inline-blocking parity `do_async` /
-`check_async` apply to their own sync post-check helpers; no thread
-executor, no second gate transport. Cancellation story, documented and
+the sync path runs it — no thread executor, no second gate transport
+(a gate spawn is a shell run, never a harness CLI call).
+`do_async`'s own rails machinery travels the same subprocess seam
+but, since issue #46, **off the event loop**: the blocking git helpers
+(the `_guard_do` rev-parse + porcelain baseline, `_auto_snapshot`, the
+`_check_do_after` delta) run in a worker thread via
+`asyncio.to_thread` — byte-identical subprocess calls (same `-z
+-uall` porcelain flags, same 60s timeouts, verbatim error payloads),
+so a railed do() never stalls sibling par_map items on the loop and a
+cancellation is delivered at the next await instead of after a
+blocking subprocess returns. The CLI spawn itself was already async;
+the gate seam above stays deliberately inline-blocking by the
+documented loop-twin parity. Cancellation story, documented and
 pinned: the sync loops raise `KeyboardInterrupt` carrying the partial
 state; an awaited `until_async`/`resolve_async` cancelled via
 `asyncio.CancelledError` (the asyncio world's interrupt) surfaces as
@@ -837,6 +851,36 @@ stderr detail, a missing CLI raises with the adapter's install hint, and
 Cancelling the awaitable kills the CLI subprocess — the asyncio analogue
 of the sync path's KeyboardInterrupt semantics. There is **no live
 spinner** on the async path (progress UI is a sync-screen concern).
+
+**The do-rails concurrency contract (issue #46).** With rails active
+(non-empty `allow`/`deny`, not `dry_run`), `do_async` runs **one railed
+do at a time per agent**: the whole rails-protected section — pre-run
+baseline capture → agent run → post-run delta check — is serialized on
+a per-agent `asyncio.Lock`. Two interleaved railed do()s on one Ranger
+would otherwise cross-contaminate their baselines: call #1's post-check
+would see call #2's in-flight mutation and raise a **false**
+`RangerError: do() touched paths outside the safety rails` for a path
+call #1 never touched (with the tree left mutated); other interleavings
+misattribute the other way. Full baseline scoping for concurrent
+deltas was considered and rejected — the rails judge one `git status`
+delta per run, and no per-call attribution could honestly tell which of
+two in-flight runs mutated a shared path; the lock makes each
+baseline/delta pair atomic and kills the false-attribution class
+entirely (honesty over cleverness). **What is serialized:** only the
+railed do sections, per agent — one at a time, in await order.
+**What still overlaps:** every non-railed twin (`ask`, `search`,
+`write`, `edit`, and `do` without rails or under `dry_run`) and the
+ask/plan/gate/verdict rounds of loop twins — those never queue on the
+rails lock. The promise is per agent, never per repository: two Rangers
+pointed at one repo serialize independently (point concurrent agents at
+disjoint `allow` globs), and a `with_config()` clone shares the lock
+with its original — a configured variant is the same agent for rails
+purposes (same cwd, same tree). A **solo** `do_async()` is
+byte-identical to today: the lock is uncontended (it adds no yield),
+result dicts, error payloads and rollback keys are unchanged, and the
+git helper call order is exactly the sync path's. The lock is created
+inside the running loop, so reusing one Ranger across
+`asyncio.run()` calls (Python 3.9 included) keeps working.
 
 `par_map(calls, max_concurrency=8) -> list` — bounded-concurrency map
 over independent calls. Each element of `calls` is a dict:
@@ -869,7 +913,11 @@ exception instance in its own slot; the sibling loops complete).
 validated up front (`TypeError`/`ValueError` before a single CLI is
 spawned), at most `max_concurrency` subprocesses run at once
 (`asyncio.Semaphore`, default 8), and cancelling the `par_map` awaitable
-kills all child processes. It is a helper, not a scheduler: no queue
+kills all child processes. A `do` spec with rails active additionally
+obeys the do-rails concurrency contract above: railed do sections
+serialize per agent while everything else in the batch overlaps
+normally — and the semaphore itself is unchanged (one slot per item,
+no queue object is added). It is a helper, not a scheduler: no queue
 object, no runtime — the loop stays yours.
 
 ```python
@@ -1109,7 +1157,9 @@ agent.do("refactor the parser")             # enforced on the real run
 Glob matching runs on the absolute path and the cwd-relative form, so
 both `"src/**"` and `"**/src/**"` behave as expected. In a multi-agent
 composition (`debate`, `refine_with`, `par_map`) each agent carries its
-own rails.
+own rails — and on the async path each agent serializes its own railed
+do sections (the do-rails concurrency contract in the async twins
+section); the promise is per agent, never per repository.
 
 ## Snapshots & rollback
 
