@@ -18,6 +18,8 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `draft_release_notes.py` | Git history -> exact Markdown release-note draft | 2 |
 | | `agentic_loop.py` | Search -> choose one work order -> do, for N passes | 3/pass |
 | | `growth_loop.py` | Persona wish -> one goal -> acceptance gate -> log | ~5/cycle |
+| | `async_loop.py` | The `until_async` twin composed with other awaited work; same honesty contract | <= 2 rounds + gate |
+| | `par_map_loops.py` | Fan out independent bounded loops (until/resolve) via par_map's loop vocabulary | sum of loops |
 | [`monitoring/`](monitoring/) | `project_health.py` | Read-only test status, actionable risks, telemetry | 1 + gate |
 | | `controls.py` | Gates, checks, bounded loops, stats, modes, skills, context | ~6 |
 | | `cost_control.py` | `quote()` a run before paying, trim recall, read `agent.costs` | 2 + quote (free) |
@@ -27,6 +29,7 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `micro_task.py` | Micro-task resolver with the honest protocol: pre-flight, compound gate, tri-state report; `--attempt` switches until() to single-shot attempt() | 1-7 (attempt mode: 1-3) |
 | [`multiagent/`](multiagent/) | `multi_agent.py` | Second opinion, review, refinement, challenge, debate | ~10 |
 | [`backends/`](backends/) | `backends.py` | Same API over opencode/codex; backend registration | 1 |
+| | `parallel_search.py` | Independent read-only lookups overlap via `par_map` | 3 |
 | [`dummy/`](dummy/) | `mechanical_gates.py` | Deterministic `gate()` demo in a temporary project | **0** |
 
 ## Smallest useful recipes
@@ -40,6 +43,15 @@ python examples/code-work/simple_code_review.py /path/to/project src/parser.py
 
 # at most two repair attempts; the shell test command is the truth
 python examples/code-work/fix_failing_tests.py /path/to/project "python -m pytest -q"
+
+# the async until twin composed with other awaited work
+python examples/code-work/async_loop.py /path/to/project "python -m pytest -q"
+
+# fan out independent bounded loops; one honest result slot per loop
+python examples/code-work/par_map_loops.py /path/to/project
+
+# independent read-only lookups overlapping via par_map
+python examples/backends/parallel_search.py "where is usage documented"
 
 # read-only test status + three actionable risks
 python examples/monitoring/project_health.py /path/to/project "python -m pytest -q"
