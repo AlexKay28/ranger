@@ -363,6 +363,57 @@ def test_until_gate_precedence_and_counting():
                                  "output": ""}}
 
 
+def test_memoryless_until_do_prompt_keeps_full_goal_and_gate_diag():
+    """issue #41 pinned: with memory=False (no shared context between the
+    planning ask and the execution do), the round's do() prompt still
+    carries the COMPLETE multi-line goal plus the planned step — and a
+    retry receives the previous gate's mechanical diagnostic output
+    verbatim. The planning ask keeps its one-line contract and `steps`
+    stays a one-liner list."""
+    agent = Ranger(memory=False, timeout=30)
+    goal = ("Create parser.py with parse(s) and tests/test_parser.py with\n"
+            "coverage for the empty-input edge case; both must pass flake8.")
+    step = "create the requested files"
+    gate_diag = ("2 failed, 1 warning\n"
+                 "tests/test_parser.py::test_empty FAILED\n"
+                 "  AssertionError: assert parse('') == []")
+    do_prompts, ask_prompts = [], []
+    gate_flags = iter([False, False, True])    # red pre, red round 1, green
+
+    def fake_gate(cmd, timeout=None):
+        ok = next(gate_flags)
+        if not ok:
+            agent._gate_last = (False, gate_diag)   # the evidence seam
+        return ok
+
+    def fake_ask(prompt, **ov):
+        ask_prompts.append(prompt)
+        return step
+
+    def fake_do(prompt, **ov):
+        do_prompts.append(prompt)
+        return "did the step"
+
+    with mock.patch.object(Ranger, "gate", side_effect=fake_gate), \
+         mock.patch.object(Ranger, "ask", side_effect=fake_ask), \
+         mock.patch.object(Ranger, "do", side_effect=fake_do):
+        res = agent.until(goal, max_iter=3, gate_cmd="python -m pytest -q")
+    assert res["achieved"] is True and res["iterations"] == 2
+    # one-line planning and result steps unchanged (2 asks, 2 dos)
+    assert len(ask_prompts) == 2 and len(do_prompts) == 2
+    assert res["steps"] == [step, step]
+    assert all("Reply with the step only, one line" in p
+               for p in ask_prompts)
+    # round 1: full goal + planned step in the execution prompt
+    assert goal in do_prompts[0]
+    assert step in do_prompts[0]
+    assert gate_diag not in do_prompts[0]     # no prior in-loop verdict
+    # round 2 (retry): goal + step + the latest gate diagnostic
+    assert goal in do_prompts[1]
+    assert step in do_prompts[1]
+    assert gate_diag in do_prompts[1]
+
+
 # ==================================================================== #
 # 6. stats parsers: numbers must be the RIGHT numbers
 

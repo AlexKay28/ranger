@@ -74,6 +74,47 @@ def _plan_prompt(goal: str) -> str:
     )
 
 
+def _plan_step_prompt(goal: str, attempted: str) -> str:
+    """Frozen until()-round PLANNING prompt (the round's ask() call).
+
+    The plan stays a one-liner by contract: ONE concrete next step,
+    nothing else. Built from this one source by the sync round and the
+    async twin alike, so the seam can never fork it (law 1).
+    """
+    return (
+        f"Goal: {goal}\n"
+        f"Steps already attempted:\n{attempted}\n\n"
+        "Name ONE concrete, small next step toward the goal. "
+        "Reply with the step only, one line."
+    )
+
+
+def _exec_prompt(goal: str, step: str, last_gate: dict | None = None) -> str:
+    """Frozen until()-round EXECUTION prompt (the round's do() call).
+
+    The COMPLETE goal travels with the execution call alongside the
+    planned one-liner — a memoryless `do()` (memory=False shares no
+    context with the planning ask) still sees the full contract, never
+    a collapsed step line (issue #41). On retries the latest gate
+    diagnostic (`last_gate` output/kind) rides along too, so the next
+    attempt answers the evidence instead of guessing at it. An absent
+    or output-less verdict dict (first round; condition/check kinds
+    carry `""`) adds no diagnostic block.
+    """
+    prompt = (
+        f"Full goal, complete and verbatim:\n{goal}\n\n"
+        f"Planned step for this round (already chosen — execute it):\n{step}"
+    )
+    if last_gate and last_gate.get("output"):
+        prompt += (
+            f"\n\nThe previous gate ({last_gate['kind']}) said NOT "
+            "achieved, with this output:\n"
+            f"{last_gate['output']}\n"
+            "Make this round's work answer that diagnostic."
+        )
+    return prompt
+
+
 def _search_prompt(goal: str) -> str:
     return (
         f"Search this codebase to answer: {goal}\n"

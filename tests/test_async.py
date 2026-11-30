@@ -769,7 +769,7 @@ class TestUntilAsyncTwin:
             return "a step"
 
         async def _do(goal, **ov):
-            return f"did {goal}"
+            return "did the step"
         return _ask, _do
 
     def test_green_result_dict_matches_sync_byte_for_byte(self):
@@ -782,7 +782,7 @@ class TestUntilAsyncTwin:
              mock.patch.object(Ranger, "ask",
                                side_effect=lambda p, **kw: "a step"), \
              mock.patch.object(Ranger, "do",
-                               side_effect=lambda p, **kw: f"did {p}"):
+                               side_effect=lambda p, **kw: "did the step"):
             sync_res = sync_agent.until("make tests green", max_iter=5,
                                         gate_cmd="true")
         gates = iter([False, False, True])
@@ -805,13 +805,13 @@ class TestUntilAsyncTwin:
              mock.patch.object(Ranger, "ask",
                                side_effect=lambda p, **kw: "a step"), \
              mock.patch.object(Ranger, "do",
-                               side_effect=lambda p, **kw: f"did {p}"):
+                               side_effect=lambda p, **kw: "did the step"):
             sync_res = agent.until("impossible goal", max_iter=2)
         async def _ask(prompt, **kw):
             return "a step"
 
         async def _do(goal, **ov):
-            return f"did {goal}"
+            return "did the step"
 
         async def _check(condition, **ov):
             return False
@@ -821,7 +821,7 @@ class TestUntilAsyncTwin:
             async_res = run(agent.until_async("impossible goal", max_iter=2))
         assert async_res == sync_res == {
             "achieved": False, "iterations": 2,
-            "steps": ["a step", "a step"], "report": "did a step",
+            "steps": ["a step", "a step"], "report": "did the step",
             "last_gate": {"kind": "check", "ok": False, "output": ""}}
         assert "budget_exhausted" not in async_res
 
@@ -841,6 +841,47 @@ class TestUntilAsyncTwin:
         assert ask.await_count == 3
         assert do.await_count == 3
         assert gate.call_count == 4          # pre-check + 3 rounds
+
+    def test_memoryless_do_prompt_keeps_full_goal_and_gate_diag(self):
+        """issue #41 pinned on the twin: the async round builds the do()
+        prompt from the SAME frozen `_exec_prompt` as the sync round —
+        complete multi-line goal + planned step, and on retries the
+        latest gate diagnostic — so until_async() cannot fork the
+        execution-prompt shape even with memory=False."""
+        agent = Ranger(memory=False, timeout=30)
+        goal = ("Create parser.py with parse(s) and tests/test_parser.py "
+                "with coverage\nfor the empty-input edge case.")
+        step = "create the requested files"
+        gate_diag = ("1 FAILED tests/test_parser.py::test_empty\n"
+                     "  AssertionError: assert parse('') == []")
+        do_prompts = []
+        gate_flags = iter([False, False, True])    # red pre, red 1, green
+
+        def fake_gate(cmd, timeout=None):
+            ok = next(gate_flags)
+            if not ok:
+                agent._gate_last = (False, gate_diag)   # evidence seam
+            return ok
+
+        async def _ask(prompt, **ov):
+            return step
+
+        async def _do(prompt, **ov):
+            do_prompts.append(prompt)
+            return "did the step"
+
+        with mock.patch.object(Ranger, "gate", side_effect=fake_gate), \
+             mock.patch.object(Ranger, "ask_async", side_effect=_ask), \
+             mock.patch.object(Ranger, "do_async", side_effect=_do):
+            res = run(agent.until_async(goal, max_iter=3,
+                                        gate_cmd="python -m pytest -q"))
+        assert res["achieved"] is True and res["iterations"] == 2
+        assert res["steps"] == [step, step]          # one-liners unchanged
+        assert len(do_prompts) == 2
+        assert goal in do_prompts[0] and step in do_prompts[0]
+        assert gate_diag not in do_prompts[0]       # round 1 has no prior
+        assert goal in do_prompts[1] and step in do_prompts[1]
+        assert gate_diag in do_prompts[1]           # retry sees the evidence
 
     def test_until_async_uses_only_the_twin_transports(self):
         """The async twin must not silently drive sync spawns."""

@@ -364,7 +364,10 @@ prompt — never the text; see [Run audit log](#run-audit-log)).
 The loop primitive. Each iteration: `ask` for ONE concrete next step toward
 the goal → `do` executes it → mechanical verdict. The verdict is `gate_cmd`
 (pure exit-code gate) if given, else `condition` (agent-verified YES/NO),
-else `check("the goal is fully achieved: {goal}")`.
+else `check("the goal is fully achieved: {goal}")`. The `do()` call receives
+the complete goal plus the planned step — and, on retries, the previous
+gate's diagnostic output — so a `memory=False` (context-free) execution
+still sees the full contract, never a collapsed one-liner (issue #41).
 
 **Vacuous-green pre-check.** The gate is evaluated *before* any agent work.
 A gate that is green before iteration 1 returns immediately:
@@ -1398,7 +1401,9 @@ Each command wraps your input in a frozen prompt the agent must honor:
 - `diagnose`: inspect pasted `{error}` text and relevant local code, report root cause and minimal fix direction, **no file changes**.
 - `critique`: review `{file_or_diff}` for bugs, risks, security, and missing tests, **no file changes**.
 - `check`: decide TRUE/FALSE for `{condition}`, must verify, answer a standalone YES/NO line.
-- `until`: each iteration, "name ONE concrete next step, one line."
+- `until`: each iteration, "name ONE concrete next step, one line."; the round's
+  `do()` then receives the full goal + that step (plus the previous gate's
+  diagnostic on retries) — frozen in `_plan_step_prompt`/`_exec_prompt`.
 
 All prompts travel after an option terminator (`--`), so task text can never
 be parsed as CLI flags.
