@@ -757,15 +757,31 @@ spinner** on the async path (progress UI is a sync-screen concern).
 `par_map(calls, max_concurrency=8) -> list` — bounded-concurrency map
 over independent calls. Each element of `calls` is a dict:
 
-- `method`: `'ask'` (default), `'do'`, `'write'`, `'edit'`, `'search'`
-  or `'check'` — the async-twin family;
+- `method`: `'ask'` (default), `'do'`, `'write'`, `'edit'`, `'search'`,
+  `'check'`, or one of the **loop twins** `'until'` / `'resolve'`
+  (issue #20) — each dispatches to that method's `_async` twin;
 - `args` / `kwargs`: passed to that twin;
 - `agent`: optional other `Ranger` (defaults to the caller) — pass
   differently-configured agents to fan work out.
 
+The loop vocabulary fans out whole **bounded loops**: `{'method':
+'until', 'args': [goal], 'kwargs': {'gate_cmd': ...}}` dispatches to
+`until_async(goal, ...)` with the same kwargs, one result slot per
+spec, and the per-item result dict is byte-identical to calling the
+twin directly — same pre-checks, same `budget_exhausted` honesty, same
+round economics (1 ask + 1 do + 1 gate per round; the twin drives
+that, par_map only supplies the aligned slot). The budget kwargs the
+twins themselves guard up front (`max_iter`, `token_budget`) are
+validated at spec time too, so a malformed loop spec refuses in
+`par_map` before a single harness is spawned. `fix` is **not** in the
+vocabulary — like `attempt`/`refine_with`, it has no async twin to
+dispatch to, and a `fix` spec raises `ValueError` at validation.
+
 Returns one slot per input, aligned in order: the answer on success, or
 the exception instance that call raised — per-item failures are never
-swallowed and never cancel their siblings. **Every** call spec is
+swallowed and never cancel their siblings (a failing loop leaves the
+exception instance in its own slot; the sibling loops complete).
+**Every** call spec is
 validated up front (`TypeError`/`ValueError` before a single CLI is
 spawned), at most `max_concurrency` subprocesses run at once
 (`asyncio.Semaphore`, default 8), and cancelling the `par_map` awaitable
@@ -784,6 +800,20 @@ results = asyncio.run(agent.par_map([
     {"agent": slow, "method": "check", "args": ["tests pass under codex"]},
 ], max_concurrency=3))
 answer, verdict = results[0], results[2]   # results[1] may be an exception
+
+# fan out independent bounded loops (issue #20) — one slot per loop
+loops = asyncio.run(agent.par_map([
+    {"method": "until",   "args": ["make the parser tests pass"],
+     "kwargs": {"gate_cmd": "python -m pytest -q tests/test_parser.py",
+                "max_iter": 3, "rollback_on_fail": True}},
+    {"method": "resolve", "args": ["cover parse() with tests"],
+     "kwargs": {"gate_cmd": ["python -m pytest -q", "pytest -q -k parse"],
+                "max_iter": 2}},
+], max_concurrency=2))
+for slot in loops:      # a slot is a full result dict — or an exception
+    if isinstance(slot, Exception):
+        raise slot
+    print("achieved" in slot and slot["achieved"] or slot["status"])
 ```
 
 ## Multi-agent interactions

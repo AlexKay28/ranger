@@ -14,9 +14,13 @@ from ._util import RangerError, ANSWER_EXCERPT, ROW_EXCERPT
 _PURE_LABELS = frozenset({"check", "critique", "diagnose", "extract", "lint",
                           "read", "search", "summarize", "test", "trace"})
 
-# Command families with async twins (issue #9). par_map validates its
-# call specs against this list; everything else stays sync-only.
-_ASYNC_TWIN_METHODS = frozenset({"ask", "do", "write", "edit", "search", "check"})
+# Command families with async twins (issues #9 and #20). par_map validates
+# its call specs against this list; everything else stays sync-only. The
+# bounded loop twins (`until`, `resolve`, issue #19) joined the vocabulary
+# in #20 — `fix` deliberately stays OUT (like `attempt`/`refine_with`, it
+# has no async twin to dispatch to).
+_ASYNC_TWIN_METHODS = frozenset({"ask", "do", "write", "edit", "search",
+                                 "check", "until", "resolve"})
 
 # How many characters of recorded context a run may recall, max.
 _MEMORY_BUDGET = 20000
