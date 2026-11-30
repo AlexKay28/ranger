@@ -643,12 +643,48 @@ class CommandsMixin:
         return await self._run_async(prompt, label="ask", **ov)
 
     async def do_async(self, goal: str, **ov) -> str:
-        """Async twin of do(): same contract, same frozen prompt."""
+        """Async twin of do(): same contract, same frozen prompt.
+
+        Rails off the event loop (issue #46): the blocking git machinery
+        — `_guard_do`'s rev-parse + porcelain baseline, `_auto_snapshot`,
+        `_check_do_after`'s status delta — runs in a worker thread via
+        `asyncio.to_thread`, byte-for-byte the same subprocess calls
+        (same `-z -uall` porcelain flags, same 60s timeouts, verbatim
+        error payloads). A railed do() therefore never stalls sibling
+        coroutines on the loop, and cancelling the awaitable is
+        delivered at the next await instead of after a blocking
+        subprocess returns.
+
+        One railed do at a time per agent: with rails active (non-empty
+        allow/deny, not dry_run) the WHOLE rails-protected section —
+        baseline capture → agent run → post-run delta check — is
+        serialized on a per-agent asyncio.Lock (`_do_rails_lock`).
+        Concurrent railed do()s on one Ranger would otherwise
+        cross-contaminate their baselines: call #1's post-check would
+        blame call #2's in-flight mutation and raise a false rail
+        violation for a path call #1 never touched. What still
+        overlaps: every non-railed twin (ask, search, write, edit, and
+        do without rails or under dry_run) plus the ask/gate/verdict
+        rounds of loop twins — only the railed do sections queue. A
+        solo do_async() is byte-identical: the lock is uncontended (it
+        adds no yield) and the helper call order is unchanged.
+        """
         self._validate_ov(ov)  # keys AND values fail BEFORE probe/snapshot
-        allow, deny, dry, root, baseline = self._guard_do(ov)
-        self._auto_snapshot("pre-do")
-        report = await self._run_async(_do_prompt(goal), label="do", **ov)
-        self._check_do_after(allow, deny, dry, root, baseline)
+        allow, deny, dry = self._resolve_safety(ov)
+        lock = self._do_rails_lock() if not dry and (allow or deny) else None
+        if lock is not None:
+            await lock.acquire()
+        try:
+            allow, deny, dry, root, baseline = await asyncio.to_thread(
+                self._guard_do, ov)
+            await asyncio.to_thread(self._auto_snapshot, "pre-do")
+            report = await self._run_async(_do_prompt(goal),
+                                           label="do", **ov)
+            await asyncio.to_thread(self._check_do_after,
+                                    allow, deny, dry, root, baseline)
+        finally:
+            if lock is not None:
+                lock.release()
         return report
 
     async def search_async(self, goal: str, **ov) -> str:

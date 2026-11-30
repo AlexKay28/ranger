@@ -288,6 +288,11 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
         #: explicit Python-side snapshot registry: {"tag", "sha", "time"}
         self.snapshot_log: list[dict] = []
         self._snap_seq = 0
+        #: rails-serialization state for do_async (issue #46):
+        #: {"loop": <running loop>, "lock": <asyncio.Lock>} — mutated
+        #: lazily by `_do_rails_lock`, SHARED by `with_config()` clones
+        #: (a configured variant is the same agent for rails purposes)
+        self._rails_state: dict = {"loop": None, "lock": None}
         #: cumulative cost/telemetry ledger (issue #6) — always recorded;
         #: tokens_* stay None until a backend actually reports them
         self._costs: dict = {

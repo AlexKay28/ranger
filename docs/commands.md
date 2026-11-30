@@ -297,7 +297,14 @@ Awaitable twin of `ask` — asyncio-spawned CLI process, identical prompt and
 result contract.
 
 ### `do_async(goal, **ov) -> str`
-Awaitable twin of `do` — same "actually do the work" contract, same report.
+Awaitable twin of `do` — same "actually do the work" contract, same
+report. With rails active, the blocking git helpers (baseline snapshot,
+auto-snapshot, post-run delta) run off the event loop via
+`asyncio.to_thread` — the identical subprocess calls — and **one railed
+do runs at a time per agent** (the whole baseline → run → post-check
+section serializes on a per-agent lock); every non-railed twin and the
+ask/gate rounds of loop twins still overlap freely. Solo calls are
+byte-identical to `do`.
 
 ### `search_async(goal, **ov) -> str`
 Awaitable twin of `search` — read-only codebase lookup, same output shape.
@@ -319,9 +326,9 @@ shaped return are the twin's too, via the same return-shaping helper.
 Async twin of `until` — the loop primitive as an awaitable: each round
 awaits `ask_async` + `do_async`, condition/check-fallback verdicts ride
 `check_async`, and `gate_cmd` keeps the **blocking subprocess seam**
-exactly as the sync loop runs it (no thread executor — the same
-inline-blocking parity `do_async`/`check_async` apply to their own sync
-post-checks). Result dicts are byte-identical to `until`'s, including the
+exactly as the sync loop runs it (no thread executor; `do_async`'s
+rails helpers are the identical git calls, run off the loop — issue
+#46). Result dicts are byte-identical to `until`'s, including the
 vacuous-green pre-check, `last_gate` evidence, `budget_exhausted` and
 the `rollback_on_fail` restore keys. Interrupt honesty: the sync loop
 raises `KeyboardInterrupt` with the partial-state note; cancelling the

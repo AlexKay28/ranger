@@ -1,6 +1,8 @@
 """Safety rails: allow/deny path predicates and pre/post guards around mutating commands (law 4: pure-Python predicates, never prompt politeness)."""
 from __future__ import annotations
 
+import asyncio
+
 from pathlib import Path
 
 from ._util import (_normalize_patterns, _path_matches, RangerError,
@@ -18,6 +20,37 @@ class SafetyMixin:
         if not isinstance(dry, bool):
             raise TypeError(f"dry_run must be a bool, got {dry!r}")
         return allow, deny, dry
+
+    def _do_rails_lock(self) -> "asyncio.Lock":
+        """The per-agent serialization lock for RAILED do_async() runs.
+
+        The honest contract (issue #46): one railed do at a time per
+        agent. Full baseline scoping for interleaved railed do()s was
+        rejected — the rails judge a `git status` delta against a
+        pre-run baseline, and no per-call scoping could honestly tell
+        which of two in-flight runs mutated a shared path; a lock makes
+        each baseline/delta pair atomic and kills the false-attribution
+        class instead of out-clevering it.
+
+        Python 3.9 binds an asyncio.Lock to the loop current at
+        CONSTRUCTION time (3.10+ defers to first use), so the lock is
+        created lazily INSIDE the running loop (the #19 CI rule) and
+        rebuilt whenever the running loop changes — a Ranger reused
+        across `asyncio.run()` calls must never inherit a lock bound to
+        a dead loop. The `_rails_state` holder is created at
+        construction and SHARED by `with_config()` clones by reference:
+        a configured variant IS the same agent for rails purposes (same
+        cwd, same tree), so its railed do sections queue with the
+        original's — exactly the cross-talk the lock exists to kill.
+        Two Rangers on one repo each own their own state: the promise
+        is per agent, never per repository.
+        """
+        state = self._rails_state
+        loop = asyncio.get_running_loop()
+        if state["loop"] is not loop:
+            state["loop"] = loop
+            state["lock"] = asyncio.Lock()
+        return state["lock"]
 
     def _assert_path_allowed(self, path, allow, deny, root=None) -> None:
         """Pure-Python path predicate — deny wins, then allow restricts."""
