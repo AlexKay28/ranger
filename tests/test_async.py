@@ -11,6 +11,7 @@ Pinned contracts:
 
 import asyncio
 import inspect
+import os
 import subprocess
 from unittest import mock
 
@@ -378,6 +379,31 @@ class TestRunAsyncBehavior:
         with mock.patch(SPAWN, side_effect=factory):
             with pytest.raises(RangerError, match="did not modify"):
                 run(agent.edit_async(target, "double it"))
+
+    def test_edit_async_content_digest_matches_sync_verdicts(self, tmp_path):
+        """Issue #48 twin parity: the twins share _edit_spec/_edit_after,
+        so a touch-only run is refused and a genuine change inside one
+        timestamp tick passes — byte-for-byte the sync verdicts."""
+        target = tmp_path / "t.py"
+        target.write_text("x = 1\n", encoding="utf-8")
+        baseline_ns = target.stat().st_mtime_ns
+        agent = Ranger(model="m", cwd=".")
+
+        async def touch_only(*cmd, **kw):
+            os.utime(target, ns=(baseline_ns, baseline_ns + 10**9))
+            return FakeProc(b"done, edited for sure\n")
+
+        with mock.patch(SPAWN, side_effect=touch_only):
+            with pytest.raises(RangerError, match="did not modify"):
+                run(agent.edit_async(target, "double it"))
+
+        async def change_same_tick(*cmd, **kw):
+            target.write_text("x = 2\n", encoding="utf-8")
+            os.utime(target, ns=(baseline_ns, baseline_ns))  # same tick
+            return FakeProc(b"edited\n")
+
+        with mock.patch(SPAWN, side_effect=change_same_tick):
+            assert run(agent.edit_async(target, "double it")) == "edited"
 
     def test_async_twins_enforce_the_cwd_relative_rail_forms(self, tmp_path):
         """Audit fix twins: a cwd-relative deny glob refused edit_async

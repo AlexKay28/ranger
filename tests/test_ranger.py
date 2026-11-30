@@ -6,6 +6,7 @@ Contract (cycle 2 of the growth loop): >=12 tests, exit 0, no changes to
 ranger/__init__.py, no network, no real agent calls.
 """
 
+import hashlib
 import os
 import re
 import signal
@@ -507,6 +508,89 @@ def test_edit_requires_a_changed_target_and_forwards_overrides(tmp_path):
             agent.edit(target, "do nothing")
     with pytest.raises(RangerError, match="does not exist"):
         agent.edit("missing.md", "make one")
+
+
+# --------------------------------------------------------------------- #
+# issue #48: edit() verifies BYTES, not the filesystem clock
+
+def test_edit_touch_only_run_is_still_refused(tmp_path):
+    """False-pass repro: a harness that only bumps mtime (touch)
+    cannot pass the modified check — content, not the clock, is the
+    predicate."""
+    target = tmp_path / "notes.md"
+    target.write_text("before")
+    agent = Ranger(cwd=tmp_path)
+
+    def touch_only(cmd, **kw):
+        stamp = target.stat().st_mtime_ns
+        os.utime(target, ns=(stamp, stamp + 10**9))
+        return fake_run("done, definitely edited")
+
+    with mock.patch("ranger._engine._Popen", side_effect=touch_only):
+        with pytest.raises(RangerError, match="did not modify"):
+            agent.edit(target, "replace the text")
+
+
+def test_edit_real_change_passes_when_mtime_tick_does_not_move(tmp_path):
+    """False-failure repro: a genuine write landing in the same
+    timestamp tick as the baseline must pass — the old mtime check
+    raised spuriously on coarse-granularity filesystems."""
+    target = tmp_path / "notes.md"
+    target.write_text("before")
+    baseline_ns = target.stat().st_mtime_ns
+    agent = Ranger(cwd=tmp_path)
+
+    def change_then_restore_mtime(cmd, **kw):
+        target.write_text("after")
+        os.utime(target, ns=(baseline_ns, baseline_ns))  # same tick
+        return fake_run("changed it")
+
+    with mock.patch("ranger._engine._Popen",
+                    side_effect=change_then_restore_mtime):
+        assert agent.edit(target, "replace the text") == "changed it"
+
+
+def test_edit_baseline_digest_is_captured_before_the_harness_runs(tmp_path):
+    """TOCTOU honesty: the baseline digest is read inside _edit_spec,
+    BEFORE _run spawns — the harness cannot influence the baseline."""
+    target = tmp_path / "notes.md"
+    target.write_text("before")
+    agent = Ranger(cwd=tmp_path)
+    order = []
+
+    def spy_digest(target):
+        order.append("digest")
+        return hashlib.sha256(Path(target).read_bytes()).digest()
+
+    def spawn_and_change(cmd, **kw):
+        order.append("spawn")
+        target.write_text("after")
+        return fake_run("changed it")
+
+    with mock.patch("ranger._commands.CommandsMixin._edit_digest",
+                    side_effect=spy_digest):
+        with mock.patch("ranger._engine._Popen", side_effect=spawn_and_change):
+            assert agent.edit(target, "replace the text") == "changed it"
+    assert order == ["digest", "spawn", "digest"]  # baseline strictly first
+
+
+def test_edit_identical_rewrite_is_an_honest_refusal(tmp_path):
+    """Vacuity rule: rewriting byte-identical content modified nothing —
+    same honest refusal as the touch-only run."""
+    target = tmp_path / "notes.md"
+    target.write_text("same")
+    agent = Ranger(cwd=tmp_path)
+
+    def rewrite_identical(cmd, **kw):
+        stamp = target.stat().st_mtime_ns
+        target.write_text("same")   # identical bytes, fresh mtime
+        os.utime(target, ns=(stamp, stamp + 10**9))
+        return fake_run("rewrote the whole file")
+
+    with mock.patch("ranger._engine._Popen", side_effect=rewrite_identical):
+        with pytest.raises(RangerError, match="did not modify"):
+            agent.edit(target, "replace the text")
+
 
 
 def test_write_slug_fallback_for_empty_task(tmp_path):

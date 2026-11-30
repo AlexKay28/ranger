@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import time
 import uuid
@@ -400,8 +401,11 @@ class CommandsMixin:
         Resolves the target (cwd-relative then resolved), refuses a
         missing file BEFORE anything runs, enforces the path rails and
         takes the pre-edit auto-snapshot — the exact order edit()
-        always had. Returns the prompt, the pre-run mtime and the
-        dry_run flag so the shared postcheck sees one spec.
+        always had. Returns the prompt, the target, the pre-run BYTE
+        DIGEST and the dry_run flag so the shared postcheck sees one
+        spec. The digest reads the file before `_run`/`_run_async` is
+        ever entered, so the harness can never influence the baseline
+        (no TOCTOU by construction).
         """
         self._validate_ov(ov)  # keys AND values fail BEFORE the snapshot
         target = Path(file)
@@ -409,7 +413,7 @@ class CommandsMixin:
             target = Path(self.cwd or Path.cwd()) / target
         target = target.resolve()
         try:
-            before = target.stat().st_mtime_ns
+            before = self._edit_digest(target)
         except FileNotFoundError:
             raise RangerError(f"edit() target does not exist: {target}") from None
         allow, deny, dry = self._resolve_safety(ov)
@@ -423,16 +427,38 @@ class CommandsMixin:
                 "target": target, "before": before, "dry_run": dry}
 
     @staticmethod
-    def _edit_after(spec: dict, report: str) -> str:
-        """Shared post-run check: the target must have been modified.
+    def _edit_digest(target: Path) -> bytes:
+        """SHA-256 of the target's current bytes — the content
+        predicate edit() verifies against (issue #48).
 
-        dry_run is exempt — a read-only plan run mutates nothing, so
-        the report passes through unchanged.
+        mtime was never a content check: a touch-only run passed it
+        (false pass) while a same-tick write on a coarse filesystem
+        tripped it (false failure). Bytes cannot lie. Cost: the file
+        is read twice per edit() (before/after) — ranger's edit
+        targets are source and doc files, and a full digest stays
+        exact where a size+prefix heuristic would trade honesty for
+        speed.
+        """
+        return hashlib.sha256(target.read_bytes()).digest()
+
+    @staticmethod
+    def _edit_after(spec: dict, report: str) -> str:
+        """Shared post-run check: the target's BYTES must differ.
+
+        An identical rewrite is the vacuous case and is honestly
+        refused — the contract is that the agent modified the target,
+        and re-writing the same bytes modified nothing. Content-equal
+        is decided by the SHA-256 digests, never by the filesystem
+        clock (no mtime fast path: a hint is only honest if it can
+        never disagree with the digest, so it was dropped instead of
+        kept clever). A target the agent deleted still fails with the
+        removed-target error. dry_run is exempt — a read-only plan
+        run mutates nothing, so the report passes through unchanged.
         """
         if spec["dry_run"]:
             return report   # read-only plan run: no mutation is expected
         try:
-            after = spec["target"].stat().st_mtime_ns
+            after = CommandsMixin._edit_digest(spec["target"])
         except FileNotFoundError:
             raise RangerError(
                 f"agent removed the edit() target: {spec['target']}") from None
@@ -444,8 +470,9 @@ class CommandsMixin:
     def edit(self, file: str | Path, instruction: str, **ov) -> str:
         """Make one requested change to exactly one existing file.
 
-        Relative paths resolve against the agent's cwd. Raises RangerError if
-        the target was not modified during the agent run.
+        Relative paths resolve against the agent's cwd. The target's
+        bytes are digested before and after the run; identical bytes
+        raise RangerError — a touch or a no-op rewrite does not count.
         """
         spec = self._edit_spec(file, instruction, ov)
         report = self._run(spec["prompt"], label="edit", **ov)
@@ -645,8 +672,9 @@ class CommandsMixin:
                          **ov) -> str:
         """Async twin of edit(): same contract, same frozen prompt.
 
-        Raises RangerError if the single target file was not modified
-        during the agent run — same mechanical check as edit().
+        Raises RangerError if the single target file's bytes were not
+        changed during the agent run — the same shared byte-digest
+        check as edit(); sync and async cannot fork.
         """
         spec = self._edit_spec(file, instruction, ov)
         report = await self._run_async(spec["prompt"], label="edit", **ov)
