@@ -944,11 +944,18 @@ attack alone via `RULING: SUSTAINED|WITHDRAWN`. Every reply is
 mechanically validated: a missing `ATTACK:` marker, a defense without
 exactly one terminal status, or zero/multiple `RULING:` lines raises
 `RangerError`. Attacks and rulings run memory- and session-free (law 4);
-the defense keeps the defender's own settings. Any SUSTAINED ruling
-(or a CONCEDED defense) ends with `survived: False` immediately; all
-withdrawn (or budget exhausted) leaves `survived: True`. Returns
-`{"survived": bool, "rounds": [{"attack", "defense", "ruling"}...],
-"summary": str}`.
+the defense keeps the defender's own settings. `survived` never
+fabricates a verdict (the challenge twin of `until()`'s ALREADY_GREEN
+honesty, law 3): `True` only when at least one attack ran and every one
+was withdrawn; `False` immediately on any SUSTAINED ruling (or a
+CONCEDED defense); `None` when no verdict exists — interrupted (the
+`KeyboardInterrupt` note carries the rounds already paid for), or no
+attack ever ran (`rounds=0`, or any spend stop before round 1), which
+returns `{"survived": None, "rounds": [], "no_attacks": True,
+"summary": "no attack ever ran — survival claims nothing"}` so "never
+attacked" can never masquerade as "survived". Returns
+`{"survived": True|False|None, "rounds": [{"attack", "defense",
+"ruling"}...], "summary": str}`.
 
 ### `second_opinion(other, prompt) -> dict`
 

@@ -627,6 +627,56 @@ def test_challenge_judgments_run_pure():
     assert "ses_bias" not in defense_cmd       # defense keeps user settings
 
 
+def test_challenge_zero_rounds_claims_nothing():
+    """rounds=0 (or any stop before round 1) never claims survivorship
+    (issue #50) — the vacuous-green honesty rule, challenge edition: no
+    attack ever ran, so survived says None and the no_attacks marker
+    makes "never attacked" mechanically distinct from "survived"."""
+    attacker, defender = Ranger(), Ranger()
+    defender.context.append({"role": "assistant", "content": "CLAIM"})
+    # zero rounds: no subprocess call may ever happen — the mock
+    # raises if the challenger so much as reaches for the harness CLI
+    with mock.patch("ranger._engine._Popen",
+                    side_effect=AssertionError("no attack may run")):
+        vacuous = attacker.challenge(defender, claim="CLAIM", rounds=0)
+    assert vacuous == {"survived": None, "rounds": [],
+                       "no_attacks": True,
+                       "summary": "no attack ever ran — "
+                                  "survival claims nothing"}
+    # rounds shape validation unchanged — malformed still refused early
+    for bad in (-1, True, "2", 1.5):
+        with pytest.raises(ValueError):
+            attacker.challenge(defender, claim="CLAIM", rounds=bad)
+
+
+def test_challenge_survivor_and_interrupt_shapes_pinned():
+    """A genuine survivor keeps today's exact result — no marker keys
+    (issue #50 regression pin); an interrupt keeps the survived=None
+    payload story, with the rounds already paid for surviving."""
+    attacker, defender = Ranger(), Ranger()
+    defender.context.append({"role": "assistant", "content": "CLAIM"})
+    replies = iter(["ATTACK: hole", "d\nDEFENDED", "RULING: WITHDRAWN"])
+    with mock.patch("ranger._engine._Popen",
+                    side_effect=lambda *a, **k: fake_run(next(replies))):
+        survived = attacker.challenge(defender, claim="CLAIM", rounds=1)
+    assert survived == {"survived": True,
+                        "rounds": [{"attack": "hole",
+                                    "defense": "d\nDEFENDED",
+                                    "ruling": "WITHDRAWN"}],
+                        "summary": "all attacks withdrawn or "
+                                   "budget exhausted"}
+    # interrupted mid-duel: nothing claimed complete, round 1 paid for
+    with mock.patch("ranger._engine._Popen", side_effect=[
+        fake_run("ATTACK: hole"), fake_run("d\nDEFENDED"),
+        fake_run("RULING: WITHDRAWN"), KeyboardInterrupt(),
+    ]):
+        with pytest.raises(KeyboardInterrupt, match=r"challenge\(\) cancelled") as ei:
+            attacker.challenge(defender, claim="CLAIM", rounds=2)
+    # the first round survives inside the payload note — survived: None
+    msg = str(ei.value)
+    assert "'survived': None" in msg and "WITHDRAWN" in msg
+
+
 def test_refine_with_gates_the_actual_report_not_history():
     builder = Ranger(memory=False, cwd="/tmp")
     critic = Ranger()

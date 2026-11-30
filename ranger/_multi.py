@@ -330,10 +330,21 @@ class MultiMixin:
         follow from the evidence lines, and budget exhaustion leaves an
         honest result.
 
-        Returns {"survived": bool, "rounds": [{"attack", "defense",
-        "ruling"}...], "summary": str}. survived=True means every attack
-        was withdrawn (or the defender conceded nothing); any SUSTAINED
-        ruling ends the challenge with survived=False immediately.
+        Returns {"survived": True|False|None, "rounds": [{"attack",
+        "defense", "ruling"}...], "summary": str}. survived=True means
+        at least one attack ran and every one was withdrawn; any
+        SUSTAINED ruling (or CONCEDED defense) ends the challenge with
+        survived=False immediately; survived=None means no verdict
+        exists — the challenge was interrupted (the KeyboardInterrupt
+        note carries it), or no attack ever ran.
+
+        Honesty rule (the twin of until()'s ALREADY_GREEN, law 3 —
+        budgets never fabricate success): rounds=0 — or any spend stop
+        before round 1 — means not one attack ever happened, and the
+        return claims nothing: {"survived": None, "rounds": [],
+        "no_attacks": True, "summary": "no attack ever ran — survival
+        claims nothing"}. "Never attacked" can never masquerade as
+        "survived"; only landed attacks can.
 
         Frozen reply contracts, mechanically validated (never guessed):
         the attack must be a single `ATTACK: <attack>` line; the defense
@@ -370,6 +381,20 @@ class MultiMixin:
         except KeyboardInterrupt:
             raise KeyboardInterrupt(_interrupt_payload(
                 "challenge", {"survived": None, "rounds": history})) from None
+        if not history:
+            # vacuous challenge (law 3, issue #50): zero rounds — or any
+            # stop before round 1 — means no attack ever landed, so
+            # survivorship claims nothing, exactly like until()'s
+            # ALREADY_GREEN result refuses to masquerade as achieved.
+            # The marker makes "was never attacked" mechanically
+            # distinct from both a genuine survivor (True) and an
+            # interrupted duel (None via the KeyboardInterrupt note).
+            _LOG.info("challenge · no attack ever ran — "
+                      "survival claims nothing")
+            return {"survived": None, "rounds": [],
+                    "no_attacks": True,
+                    "summary": "no attack ever ran — "
+                               "survival claims nothing"}
         return {"survived": True, "rounds": history,
                 "summary": "all attacks withdrawn or budget exhausted"}
 
