@@ -46,8 +46,9 @@ each list fully replaces the constructor's) and `dry_run=True` (harness
 read-only/plan mode; mutating commands skip their mutation post-checks).
 Child-env rail: `env_deny=[names]` — environment names stripped from the
 spawned harness child after the `env=` overlay (an explicit `env={...}`
-cannot bypass it; `env_deny=None` keeps today's byte-identical
-inheritance; keep a policy with `with_config(env_deny=[...])`).
+cannot bypass it; `env_deny=None` means no USER rail — the default
+session-identity strip of issue #60 still always removes
+`OPENCODE_SESSION_ID`; keep a policy with `with_config(env_deny=[...])`).
 Audit trail: `run_log="session.jsonl"` (per-call or
 `with_config(run_log=...)`) appends one honest JSONL record per
 completed run and gate — prompt digested, never the text.

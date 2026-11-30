@@ -46,6 +46,33 @@ MODELS_TIMEOUT_S = 60    # `models` listing call per backend
 # Recall accounting: per-message overhead added alongside content length.
 RECALL_MSG_OVERHEAD = 16
 
+# The harness's OWN session-identity variables (issue #60): the parent
+# runtime (an opencode-orchestrated process, typically) sets these to
+# bind back to its session, and a spawned harness child that inherits
+# one can recursively ATTACH to the orchestrator's session. ranger
+# strips them from every child unconditionally — see
+# EngineMixin._child_env. Deliberately minimal: add a name here ONLY
+# when the parent's runtime demonstrably sets it for session binding.
+SESSION_ENV_STRIP = ("OPENCODE_SESSION_ID",)
+
+# Capacity-crash classification (issue #60): returncode -6 is SIGABRT
+# — a Bun/JSC abort on a failed allocation under a memcg limit — and
+# these stderr signatures name thread/resource exhaustion (pids or
+# threads limit: EAGAIN). ENVIRONMENT pressure, not a prompt/model
+# failure. Matched case-insensitively as substrings of the child's
+# combined stderr.
+SIGABRT_RC = -6
+CAPACITY_STDERR_MARKERS = ("failed to start http client thread", "eagain")
+
+# Escalating backoff (seconds) before a respawn attempt after a
+# capacity-classified crash: retry 1 waits 2s, retry 2 waits 8s, retry 3
+# and every later one wait 30s — memcg pressure takes tens of seconds
+# to drain, so the schedule escalates into the magnitude the issue-#60
+# fleet deployed in the field (30–60s consumer-level sleeps). Pacing
+# only — the final error after retries is the same honest failure
+# (law 3); non-capacity harness failures keep today's instant respawn.
+CAPACITY_BACKOFF_S = (2.0, 8.0, 30.0)
+
 # Live progress rendering: elapsed clock and clipped note/preview texts.
 SECONDS_PER_MIN = 60     # mm:ss elapsed divisor (progress + spinner)
 RUN_NOTE_CLIP = 84       # live-run note shown next to the progress mark
@@ -220,7 +247,20 @@ class RangerHarnessError(RangerError):
     Covers a CLI that is not on PATH, cannot be spawned, or exits with
     an unexpected failure. Subclass of `RangerError`, so existing
     `except RangerError` code keeps working unchanged.
+
+    ``capacity`` (class default ``False``) is True when the failure
+    signature is ENVIRONMENT pressure, not a prompt/model failure: the
+    child died on SIGABRT (returncode -6 — a Bun/JSC
+    failed-allocation abort under a memory cgroup limit) or its stderr
+    names thread/resource exhaustion ("Failed to start HTTP Client
+    thread", "EAGAIN"). ONE shape at the shared transport seam (law 5):
+    deliberately not a subclass — callers read ``exc.capacity`` to
+    decide retry PACING (the transport sleeps an escalating backoff
+    before respawning into the same wall), while the class and the
+    final error after retries stay exactly today's honest failure.
     """
+
+    capacity = False
 
 
 # ---------------------------------------------------------------------- #

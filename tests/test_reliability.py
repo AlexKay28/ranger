@@ -21,7 +21,7 @@ import ranger
 from ranger import Ranger, RangerError, RangerHarnessError, RangerTimeout
 from ranger._util import _kill_tree
 
-from _fakes import FakePopen
+from _fakes import FakePopen, session_free_environ
 
 
 def fake_run(stdout: str, stderr: str = "", returncode: int = 0):
@@ -560,18 +560,19 @@ class TestEnv:
 
     def test_env_overlay_extends_not_replaces_run(self):
         agent = Ranger(cwd=".", env={"RANGER_TEST_MARKER": "1"})
-        with mock.patch(
+        with session_free_environ(), mock.patch(
             "ranger._engine._Popen", return_value=fake_run("ok")
         ) as run_mock:
             agent.ask("hi")
-        child_env = run_mock.call_args.kwargs["env"]
-        # overlay key present ...
-        assert child_env["RANGER_TEST_MARKER"] == "1"
-        # ... and the inherited environment survived (extend, not replace)
-        assert child_env is not None
-        inherited = dict(os.environ)
-        assert child_env == {**inherited, "PWD": agent.cwd,
-                             "RANGER_TEST_MARKER": "1"}
+            child_env = run_mock.call_args.kwargs["env"]
+            # overlay key present ...
+            assert child_env["RANGER_TEST_MARKER"] == "1"
+            # ... and the inherited environment survived (extend, not
+            # replace) — compared INSIDE the pinned environ
+            inherited = dict(os.environ)
+            assert child_env is not None
+            assert child_env == {**inherited, "PWD": agent.cwd,
+                                 "RANGER_TEST_MARKER": "1"}
 
     def test_env_overlay_overwrites_same_name_key(self):
         agent = Ranger(cwd=".", env={"PATH": "/custom/bin"})
@@ -585,16 +586,18 @@ class TestEnv:
 
     def test_env_none_inherits_everything_as_today(self):
         agent = Ranger(cwd=".")
-        with mock.patch(
+        # everything EXCEPT the always-stripped session-identity vars
+        # (issue #60) — pinned session-free so the assertion is exact
+        with session_free_environ(), mock.patch(
             "ranger._engine._Popen", return_value=fake_run("ok")
         ) as run_mock:
             agent.ask("hi")
-        child_env = run_mock.call_args.kwargs["env"]
-        assert child_env == {**os.environ, "PWD": agent.cwd}
+            assert run_mock.call_args.kwargs["env"] == {
+                **os.environ, "PWD": agent.cwd}
 
     def test_env_none_without_cwd_is_full_inherit(self):
         agent = Ranger(env=None)
-        with mock.patch(
+        with session_free_environ(), mock.patch(
             "ranger._engine._Popen", return_value=fake_run("ok")
         ) as run_mock:
             agent.ask("hi")
@@ -602,15 +605,16 @@ class TestEnv:
 
     def test_env_overlay_reaches_gate_process(self):
         agent = Ranger(cwd=".", env={"RANGER_TEST_MARKER": "1"})
-        with mock.patch("ranger.subprocess.Popen") as popen_mock:
+        with session_free_environ(), \
+                mock.patch("ranger.subprocess.Popen") as popen_mock:
             popen_mock.return_value.communicate.return_value = ("", "")
             popen_mock.return_value.returncode = 0
             agent.gate("true")
-        child_env = popen_mock.call_args.kwargs["env"]
-        assert child_env["RANGER_TEST_MARKER"] == "1"
-        assert "PWD" in child_env
-        assert child_env == {**os.environ, "PWD": agent.cwd,
-                             "RANGER_TEST_MARKER": "1"}
+            child_env = popen_mock.call_args.kwargs["env"]
+            assert child_env["RANGER_TEST_MARKER"] == "1"
+            assert "PWD" in child_env
+            assert child_env == {**os.environ, "PWD": agent.cwd,
+                                 "RANGER_TEST_MARKER": "1"}
 
     def test_env_per_call_override_beats_instance_setting(self):
         agent = Ranger(cwd=".", env={"RANGER_TEST_MARKER": "instance"})
@@ -721,7 +725,9 @@ class TestEnvDeny:
     spawned harness child. Applied AFTER the env= overlay, so an
     explicit overlay cannot smuggle a denied name back in (a rail an
     overlay can bypass is not a rail). Default None: byte-identical
-    inheritance of today. All subprocess calls mocked."""
+    inheritance of today — modulo the always-on session-identity strip
+    of issue #60 (see TestSessionIdentityStrip). All subprocess calls
+    mocked."""
 
     def test_denied_name_is_stripped_from_the_child_env(self):
         agent = Ranger(cwd=".")
@@ -764,11 +770,12 @@ class TestEnvDeny:
     def test_absent_names_are_silent_noops(self):
         agent = Ranger(cwd=".")
         agent.env_deny = ["NEVER_SET_ANYWAY"]
-        with mock.patch("ranger._engine._Popen",
-                        return_value=fake_run("ok")) as run_mock:
+        with session_free_environ(), mock.patch(
+            "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
             agent.ask("hi")
-        assert run_mock.call_args.kwargs["env"] == {
-            **os.environ, "PWD": agent.cwd}
+            assert run_mock.call_args.kwargs["env"] == {
+                **os.environ, "PWD": agent.cwd}
 
     def test_deny_without_overlay_builds_explicit_env_even_cwd_less(self):
         # cwd=None + no overlay normally means env=None (full inherit);
@@ -776,19 +783,21 @@ class TestEnvDeny:
         # names would leak through Popen's inherit-everything default
         agent = Ranger()
         agent.env_deny = ["RANGER_TEST_SECRET"]
-        with mock.patch("ranger._engine._Popen",
-                        return_value=fake_run("ok")) as run_mock:
+        with session_free_environ(), mock.patch(
+            "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
             agent.ask("hi")
-        child_env = run_mock.call_args.kwargs["env"]
-        assert child_env is not None
-        assert "RANGER_TEST_SECRET" not in child_env
-        assert child_env == dict(os.environ)
+            child_env = run_mock.call_args.kwargs["env"]
+            assert child_env is not None
+            assert "RANGER_TEST_SECRET" not in child_env
+            assert child_env == dict(os.environ)
 
     def test_default_none_is_byte_identical_full_inherit(self):
         agent = Ranger()
         assert agent.env_deny is None
-        with mock.patch("ranger._engine._Popen",
-                        return_value=fake_run("ok")) as run_mock:
+        with session_free_environ(), mock.patch(
+            "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
             agent.ask("hi")
         assert run_mock.call_args.kwargs["env"] is None
 
@@ -801,6 +810,197 @@ class TestEnvDeny:
                 with pytest.raises((TypeError, ValueError)):
                     agent.quote("hi", env_deny=bad)  # seam validates too
             spawn_mock.assert_not_called()
+
+
+class TestSessionIdentityStrip:
+    """issue #60: the harness's own session-identity vars
+    (SESSION_ENV_STRIP = OPENCODE_SESSION_ID today) NEVER reach the
+    spawned child — inherited or smuggled via an explicit env= overlay.
+    Without the strip, a child harness recursively ATTACHES to the
+    orchestrator's session, and runner N's context silently colors
+    runner M's runs. Always on, no opt-out: the supported channel for
+    forwarding a session is the explicit session= run option. The rest
+    of os.environ still passes through byte-identically."""
+
+    def test_session_id_is_stripped_from_the_child_by_default(self):
+        agent = Ranger(cwd=".")
+        with mock.patch.dict(os.environ,
+                             {"OPENCODE_SESSION_ID": "orchestrator-sess"}), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as run_mock:
+            agent.ask("hi")
+        child_env = run_mock.call_args.kwargs["env"]
+        assert child_env is not None          # had to become explicit
+        assert "OPENCODE_SESSION_ID" not in child_env
+
+    def test_all_other_inherited_vars_stay_byte_identical(self):
+        agent = Ranger(cwd=".")
+        with mock.patch.dict(os.environ,
+                             {"OPENCODE_SESSION_ID": "orchestrator-sess",
+                              "RANGER_TEST_MARKER": "kept"}), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as run_mock:
+            agent.ask("hi")
+            child_env = run_mock.call_args.kwargs["env"]
+            # every NON-session-identity var survived untouched —
+            # compared INSIDE the pinned environ
+            assert child_env == {k: v for k, v in
+                                 {**os.environ, "PWD": agent.cwd}.items()
+                                 if k != "OPENCODE_SESSION_ID"}
+
+    def test_explicit_overlay_cannot_smuggle_the_session_back(self):
+        # pinned decision: the default strip applies AFTER the overlay,
+        # exactly like env_deny — a rail an overlay can bypass is not
+        # a rail, and there is no opt-out (issue #60 defense)
+        agent = Ranger(cwd=".")
+        with mock.patch.dict(os.environ,
+                             {"OPENCODE_SESSION_ID": "orchestrator-sess"}), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as run_mock:
+            agent.ask("hi", env={"OPENCODE_SESSION_ID": "_attack",
+                                 "KEPT": "1"})
+        child_env = run_mock.call_args.kwargs["env"]
+        assert "OPENCODE_SESSION_ID" not in child_env
+        assert child_env["KEPT"] == "1"       # unrelated keys survive
+
+    def test_session_strip_composes_with_env_deny(self):
+        agent = Ranger().with_config(env_deny=["RANGER_TEST_SECRET"])
+        with mock.patch.dict(os.environ,
+                             {"OPENCODE_SESSION_ID": "orchestrator-sess",
+                              "RANGER_TEST_SECRET": "shh"}), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as run_mock:
+            agent.ask("hi")
+        child_env = run_mock.call_args.kwargs["env"]
+        assert "RANGER_TEST_SECRET" not in child_env
+        assert "OPENCODE_SESSION_ID" not in child_env  # both rails hold
+
+    def test_gate_and_cwd_less_none_fast_path_untouched(self):
+        # WITHOUT a session var in the parent env, the None fast path
+        # (byte-identical full inherit, zero copies) still exists
+        agent = Ranger()
+        with session_free_environ(), mock.patch("ranger._engine._Popen",
+                                                 return_value=fake_run("ok")) \
+                as run_mock:
+            agent.ask("hi")
+        assert run_mock.call_args.kwargs["env"] is None
+
+    def test_strip_list_is_minimal_and_named(self):
+        # the default deny-list is policy: adding a name needs a
+        # demonstrated harness-identity binding, never a guess
+        from ranger._util import SESSION_ENV_STRIP
+        assert SESSION_ENV_STRIP == ("OPENCODE_SESSION_ID",)
+
+
+class TestCapacityCrash:
+    """issue #60: exit -6 (SIGABRT — a Bun/JSC failed-allocation abort
+    under a memcg limit) and stderr thread/resource-exhaustion
+    signatures ("Failed to start HTTP Client thread", "EAGAIN") are
+    ENVIRONMENT pressure, not prompt/model failure. One shape at the
+    shared seam (law 5): RangerHarnessError.capacity flags them — no
+    subclass — and the retry loops pace capacity retries with the
+    fixed escalating backoff (2.0 / 8.0 / 30.0 s). Mocked sleeps, no
+    wall-clock sensitivity."""
+
+    def _die(self, stderr: str, returncode: int = -6):
+        return fake_run("", stderr=stderr, returncode=returncode)
+
+    def test_sigabrt_exit_is_classified_capacity(self):
+        agent = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen",
+                        return_value=self._die("")):
+            with pytest.raises(RangerHarnessError, match="exit -6") as info:
+                agent.ask("hello")
+        assert info.value.capacity is True
+
+    def test_eagain_thread_stderr_is_classified_capacity(self):
+        agent = Ranger(cwd=".")
+        with mock.patch(
+            "ranger._engine._Popen",
+            return_value=self._die(
+                "Failed to start HTTP Client thread: EAGAIN",
+                returncode=1),
+        ):
+            with pytest.raises(RangerHarnessError) as info:
+                agent.ask("hello")
+        assert info.value.capacity is True
+
+    def test_ordinary_nonzero_exit_is_not_classified(self):
+        agent = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("", stderr="boom",
+                                               returncode=3)):
+            with pytest.raises(RangerHarnessError) as info:
+                agent.ask("hello")
+        assert info.value.capacity is False
+
+    def test_class_default_is_not_capacity(self):
+        # a bare RangerHarnessError (e.g. missing CLI) is never capacity
+        assert RangerHarnessError("x").capacity is False
+
+    def test_timeout_is_not_classified_capacity(self):
+        agent = Ranger(cwd=".", timeout=5)
+        with mock.patch(
+            "ranger._engine._Popen",
+            side_effect=subprocess.TimeoutExpired(cmd="x", timeout=5),
+        ):
+            with pytest.raises(RangerTimeout) as info:
+                agent.ask("hello")
+        assert getattr(info.value, "capacity", False) is False
+
+    def test_capacity_retries_sleep_the_escalating_schedule(self):
+        agent = Ranger(cwd=".", retries=3)
+        with mock.patch("ranger._engine._Popen",
+                        side_effect=[self._die("")] * 4), \
+                mock.patch("ranger._engine.time.sleep") as sleep_mock:
+            with pytest.raises(RangerHarnessError) as info:
+                agent.ask("hello")
+        # 1 initial attempt + 3 retries, paced 2.0 → 8.0 → 30.0
+        assert sleep_mock.call_args_list == [
+            mock.call(2.0), mock.call(8.0), mock.call(30.0)]
+        assert info.value.capacity is True       # final error unchanged
+
+    def test_capacity_backoff_caps_at_the_last_milestone(self):
+        agent = Ranger(cwd=".", retries=5)
+        with mock.patch("ranger._engine._Popen",
+                        side_effect=[self._die("")] * 6), \
+                mock.patch("ranger._engine.time.sleep") as sleep_mock:
+            with pytest.raises(RangerHarnessError):
+                agent.ask("hello")
+        assert sleep_mock.call_args_list == [
+            mock.call(2.0), mock.call(8.0),
+            mock.call(30.0), mock.call(30.0), mock.call(30.0)]
+
+    def test_non_capacity_failure_respawns_instantly(self):
+        agent = Ranger(cwd=".", retries=2)
+        with mock.patch("ranger._engine._Popen",
+                        side_effect=[fake_run("", stderr="x",
+                                               returncode=1)] * 3), \
+                mock.patch("ranger._engine.time.sleep") as sleep_mock:
+            with pytest.raises(RangerHarnessError) as info:
+                agent.ask("hello")
+        sleep_mock.assert_not_called()           # today's instant respawn
+        assert info.value.capacity is False
+
+    def test_capacity_crash_recovers_after_the_pace(self):
+        agent = Ranger(cwd=".", retries=2)
+        with mock.patch("ranger._engine._Popen",
+                        side_effect=[self._die(""), fake_run("recovered")]), \
+                mock.patch("ranger._engine.time.sleep") as sleep_mock:
+            assert agent.ask("hello") == "recovered"
+        assert sleep_mock.call_args_list == [mock.call(2.0)]
+
+    def test_exhausted_capacity_retries_raise_the_same_honest_error(self):
+        # law 3: backoff paces, it never swallows exhaustion — the
+        # final failure keeps today's class AND message
+        agent = Ranger(cwd=".", retries=1)
+        with mock.patch("ranger._engine._Popen",
+                        side_effect=[self._die("")] * 2), \
+                mock.patch("ranger._engine.time.sleep"):
+            with pytest.raises(RangerHarnessError) as info:
+                agent.ask("hello")
+        assert type(info.value) is RangerHarnessError
+        assert str(info.value) == "opencode run failed (exit -6):\n"
 
 
 class TestGateEvidence:
