@@ -25,6 +25,11 @@ _ASYNC_TWIN_METHODS = frozenset({"ask", "do", "write", "edit", "search",
 # How many characters of recorded context a run may recall, max.
 _MEMORY_BUDGET = 20000
 
+# Default cap (chars) of the board read-back block a composed prompt
+# may carry (issue #68): the block rides inside the same budget
+# philosophy as memory recall — bounded, oldest dropped whole.
+_BOARD_BUDGET = 4000
+
 # Frozen command prompt contracts (law 1: one call = one contract; the
 # test suite pins them). The sync commands and their async twins build
 # prompts from these single sources — a twin can never drift from its

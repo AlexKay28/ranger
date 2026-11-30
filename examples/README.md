@@ -29,6 +29,7 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `verify_claims.py` | Deep-research pass thin-wrapping agent.verify_claims(): verdict table, honest exit code | 1 + k checks |
 | | `micro_task.py` | Micro-task resolver with the honest protocol: pre-flight, compound gate, tri-state report; `--attempt` switches until() to single-shot attempt() | 1-7 (attempt mode: 1-3) |
 | [`multiagent/`](multiagent/) | `multi_agent.py` | Second opinion, review, refinement, challenge, debate | ~10 |
+| | `board.py` | Opt-in shared board: attach two agents, each completed run posts a named row, later runs read it back as NOT-verified claims | 2 |
 | [`backends/`](backends/) | `backends.py` | Same API over opencode/codex; backend registration | 1 |
 | | `parallel_search.py` | Independent read-only lookups overlap via `par_map` | 3 |
 | [`dummy/`](dummy/) | `mechanical_gates.py` | Deterministic `gate()` demo in a temporary project | **0** |
@@ -62,6 +63,10 @@ python examples/monitoring/project_health.py /path/to/project "python -m pytest 
 
 # an AI agent's pre-work research: evidence -> red-teamed plan
 python examples/agent-reasoning/research_and_plan.py /path/to/project "fix the flaky upload test"
+
+# two agents share one board: completed reports flow between them
+# as NOT-verified claims, by the caller's explicit act alone
+python examples/multiagent/board.py /path/to/project
 
 # ground your beliefs: verify claims about a topic, mechanically
 python examples/agent-reasoning/verify_claims.py /path/to/project "the config parser handles errors"

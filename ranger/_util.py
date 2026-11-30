@@ -23,7 +23,7 @@ _RUN_KEYS = (
     "pretty", "memory", "skills", "effort", "stats", "backend", "memory_budget",
     "retries", "env", "allow", "deny", "dry_run", "skills_budget",
     "evidence", "env_deny", "run_log", "lean_env", "child_limits",
-    "capacity_check",
+    "capacity_check", "board", "board_name", "board_budget",
 )
 
 # Quote/clip lengths (chars) — one named place per frozen number, so an

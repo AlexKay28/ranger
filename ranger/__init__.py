@@ -43,9 +43,10 @@ from pathlib import Path
 from ._util import (DEFAULT_MODEL, _LOG, _Spinner, _normalize_patterns,
                     RangerError, RangerTimeout, RangerHarnessError,
                     RangerCapacityError)
-from ._contracts import _ASYNC_TWIN_METHODS, _MEMORY_BUDGET
+from ._contracts import _ASYNC_TWIN_METHODS, _MEMORY_BUDGET, _BOARD_BUDGET
 from ._backends import (_Backend, _BACKEND_CLASSES, backends,
                         register_backend)
+from ._board import Board
 from ._debate import debate
 from ._safety import SafetyMixin
 from ._snapshots import SnapshotMixin
@@ -56,7 +57,7 @@ from ._engine import EngineMixin
 
 __all__ = ["Ranger", "RangerError", "RangerTimeout", "RangerHarnessError",
            "RangerCapacityError", "DEFAULT_MODEL", "register_backend",
-           "backends", "debate"]
+           "backends", "debate", "Board"]
 __version__ = "0.10.0"
 
 # One-time staleness warning guard: a process that resolves a run to the
@@ -308,6 +309,39 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: policy refuses to launch into a box that is ALREADY measured
     #: full. Size the fleet with examples/code-work/fleet_sizing.py.
     capacity_check = None
+
+    #: per-run default for the opt-in shared board (issue #68): None
+    #: (default) = off, byte-identical compositions today — no board
+    #: object exists, nothing is ever posted or read. A ranger.Board
+    #: (usually via `board.attach(agent, name=...)`, sugar for
+    #: `with_config(board=board, board_name=name)`) turns on BOTH
+    #: seams: every COMPLETED ask/do/edit/write appends one
+    #: `{name, ts, label, text}` row at the run-completion seam
+    #: (errored/interrupted runs and pure fact labels never post), and
+    #: every dialogue composition prepends the latest rows as a
+    #: NOT-verified read-back block (pure labels never read it — a
+    #: verdict must not be a function of peer chat). No ctor keyword
+    #: exists (the 22-parameter budget, the same trade the other
+    #: policy knobs made); keep a policy with `with_config(board=...)`
+    #: or assign the attribute. NOT a fact store, NOT durable, and
+    #: the only thing `attach()` shares — the clone's context/_costs
+    #: stay its own (issue #21).
+    board = None
+
+    #: the agent's name on its board (issue #68): set by
+    #: `board.attach()` on the clone; callers may pass it manually too
+    #: (`with_config(board=b, board_name="ci")`). Validated at the
+    #: shared options seam: a non-empty str whenever `board` is set, or
+    #: None when no board is set (a name without a board refuses).
+    board_name = None
+
+    #: per-run default for the board read-back block's char budget
+    #: (issue #68): latest-first rows within this many characters,
+    #: oldest dropped whole — the same bounded-recall philosophy as
+    #: `memory_budget`. Validated at the shared options seam like
+    #: `skills_budget` (a positive int); the default comes from
+    #: `_contracts._BOARD_BUDGET` (4000).
+    board_budget = _BOARD_BUDGET
 
     def __init__(
         self,

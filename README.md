@@ -297,6 +297,10 @@ talk    = ranger.debate(builder, critic, topic, judge=skeptic)
 
 See the Multi-agent interactions section of [docs/API.md](docs/API.md)
 and [`examples/multiagent/multi_agent.py`](examples/multiagent/multi_agent.py).
+For a standing crew, `ranger.Board()` adds opt-in cross-agent visibility:
+agents attached to the same board post each completed dialogue report as a
+named row that later runs read back as bracketed NOT-verified claims —
+by your explicit act alone, with pure fact calls exempt on both sides.
 
 ## Skills allow-list
 
