@@ -30,14 +30,18 @@ by side. Accepts any of `model`, `timeout`, `auto`, `session`, `agent`,
 `mode`, `title`, `thinking`, `pretty`, `memory`, `memory_budget`, `skills`,
 `effort`, `stats`, `backend`, `retries`, `env`, `allow`, `deny`, `dry_run`,
 `skills_budget`, `evidence`, `env_deny`, `run_log`, `lean_env`,
-`child_limits`, `capacity_check` — every
-per-call run option — plus `cwd` (agent identity). Unknown keys raise
+`child_limits`, `capacity_check`, `board`, `board_name`, `board_budget` —
+every per-call run option — plus `cwd` (agent identity). Unknown keys raise
 `TypeError`; the policy-only set `skills_budget`/`evidence`/`env_deny`/
-`run_log`/`lean_env`/`child_limits`/`capacity_check` has no constructor
-keyword, so `with_config` is its
+`run_log`/`lean_env`/`child_limits`/`capacity_check`/`board`/`board_name`/
+`board_budget` has no constructor keyword, so `with_config` is its
 only policy path
 (`run_log=<jsonl path>` turns on the append-only audit trail: one honest
 record per completed run and gate — see the Run audit log section of
+docs/API.md; `board=<ranger.Board>` + `board_name=` attach an agent to a
+shared board — usually via `board.attach(agent, name=...)`, which is this
+exact call — and `board_budget=4000` caps the read-back block; see the
+Multi-agent tier of this catalog and the Shared board section of
 docs/API.md).
 
 ### Per-call overrides
@@ -534,6 +538,55 @@ attacked" never masquerades as "survived", the same discipline as
 
 ### `debate(agent_a, agent_b, topic, rounds=2, judge=None) -> dict` *(module-level)*
 Symmetric exchange, optionally refereed by a third agent.
+
+## ✅ Shipped — multi-agent state: ranger.Board (issue #68)
+
+The opt-in cross-agent read-back channel — a plain Python object the CALLER
+creates and attaches agents to. Off by default; no agent sees anything
+unless you attached it. Full contract in
+[API.md — Shared board](API.md#shared-board).
+
+### `ranger.Board() -> Board`
+A visible, in-memory list of rows `{name, ts, label, text}` — the
+FULL-TEXT read-back sibling of the `run_log` digest-only audit trail.
+Two seams, both inherited from existing contracts:
+
+- **write** — every COMPLETED `ask`/`do`/`edit`/`write` (loop rounds ride
+  `ask`+`do`; async twins identical) appends one row named after the
+  attached agent. Errored/interrupted runs never post; pure fact labels
+  (`check`, `critique`, `diagnose`, `extract`, `lint`, `read`, `search`,
+  `summarize`, `test`, `trace`) never post.
+- **read** — every dialogue composition prepends the latest rows within
+  `board_budget` chars (default 4000), oldest dropped whole, framed as
+  NOT-verified claims; `_PURE_LABELS` compositions never see the board.
+
+#### `board.attach(agent, name) -> Ranger`
+Sugar for `agent.with_config(board=board, board_name=name)` — the clone
+shares the board and NOTHING else (fresh `context`/`_costs`, issue #21).
+Duplicate names on one board refuse.
+
+#### `board.rows() -> list[dict]`
+Read-only, LATEST-FIRST, fresh dicts.
+
+#### `board.post(text, name="caller", label="note") -> dict`
+Caller-side manual note on the same visible record.
+
+#### `board.clear() -> list[dict]`
+Explicit wipe; returns what was cleared (latest-first).
+
+Not a runtime (no scheduler/threads/discovery), not a fact store (peer
+prose is claims), not durable (plain list; `clear()` wipes), no sockets.
+With concurrent posters the block reflects the board at compose time —
+read-your-writes is never promised.
+
+```python
+board = ranger.Board()
+scout = board.attach(ranger.Ranger(cwd="repo"), name="scout")
+fixer = board.attach(ranger.Ranger(cwd="repo"), name="fixer")
+scout.do("find the parser failure and report it")
+fixer.do("reproduce the parser failure scout reported on the board")
+board.rows()
+```
 
 ## ✅ Shipped — the repair tier (issue #4)
 

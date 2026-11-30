@@ -54,6 +54,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `ranger/_commands.py` | `CommandsMixin`: the dialogue/fact commands, async twins, `par_map` — thin frozen prompts over the transport engine |
 | `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, the child-env contract (`_child_env`: issue-#60 session-identity strip, issue-#61 lean curated mode), per-child prlimit caps (issue-#62 `child_limits`), sync+async spawn/kill/complete pipelines with capacity-crash classification + escalating retry backoff, the costs ledger |
 | `ranger/_capacity.py` | Pre-spawn cgroup v2 capacity sensing (issue #63 `capacity_check`): parse `/proc/self/cgroup`, resolve the v2 mount from `/proc/mounts` (hybrid hosts mount v2 at `.../unified`), read `memory.current`/`memory.max` and `pids.current`/`pids.max` at the own node via one file-read seam, and raise the honest pre-spawn `RangerCapacityError` with the MEASURED numbers — v1 hosts, hidden files and "no limit" are documented no-ops |
+| `ranger/_board.py` | Opt-in shared board (issue #68): a plain, visible `Board` whose rows post at the run-completion seam (one `{name, ts, label, text}` per COMPLETED ask/do/edit/write — errored/interrupted runs and pure labels never post) and read back into composed prompts of ATTACHED agents only, latest-first within `board_budget` chars, framed with the debate's NOT-verified header; `_PURE_LABELS` never read it, and no board means byte-identical compositions |
 | `tests/test_ranger.py` | Contract tests: argv shapes, prompt contracts, error paths, backend flag maps |
 | `tests/test_logic.py` | Correctness layer: truth tables — verdict grammar, model precedence, recall budget arithmetic, interaction flow outcomes |
 | `tests/test_docs.py` | Doc-drift gates — CI fails if code grows without docs or examples |
@@ -112,7 +113,7 @@ ranger/
 │   ├── multiagent/             two-agent interaction patterns
 │   ├── backends/               harness adapters, parallel search
 │   └── README.md               the organized index (every file is main-guarded)
-├── ranger/                     the package — 13 modules:
+├── ranger/                     the package — 14 modules:
 │   ├── __init__.py             slim core: class assembly, ctor, mock seams, exports
 │   ├── _contracts.py           frozen prompts + verdict grammars (law 2)
 │   ├── _backends.py            5 CLI adapters + register_backend() (labeled seam)
@@ -121,6 +122,7 @@ ranger/
 │   │                             issue #61: lean_env curated child env;
 │   │                             issue #62: child_limits per-child prlimit caps)
 │   ├── _capacity.py            issue #63: pre-spawn cgroup v2 sensing → RangerCapacityError
+│   ├── _board.py               issue #68: opt-in shared board — cross-agent read-back
 │   ├── _runlog.py              opt-in run_log audit trail: one JSONL record per completed run
 │   ├── _commands.py            23 command wrappers, async twins, par_map, with_config
 │   ├── _loops.py               until/attempt/resolve/fix (+ _async twins) on one bounded skeleton
@@ -132,7 +134,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      16 files, 652 tests — fully mocked, ~3.5 s
+├── tests/                      17 files, 712 tests — fully mocked, ~3.5 s
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -140,7 +142,7 @@ ranger/
 
 ## Quality posture
 
-- 652 tests <!-- tests:652 -->, well under the enforced 60-second suite
+- 712 tests <!-- tests:712 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

@@ -104,6 +104,9 @@ ranger.Ranger(
 | `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is under review for 0.11.0** (issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
 | `child_limits` | `None` (per-call / `with_config`, no ctor param) | opt-in per-child resource rails (issue #62): a dict like `{"as_mb": 1024, "nproc": 64}` arms ONE harness child with its own rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...` argv wrapper, so a runaway dies at ITS limit instead of tripping the fleet's shared memcg. Keys (each kernel-honest): `as_mb` (RLIMIT_AS in MiB), `cpu_s` (RLIMIT_CPU in seconds — a spin becomes a loud SIGXCPU), `nproc` (RLIMIT_NPROC — Linux counts PER-USER), `nofile` (RLIMIT_NOFILE). Validated at the shared options seam (`ValueError` on non-dict/unknown key/non-positive-int, before any spawn). See [Per-child resource caps](#per-child-resource-caps). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`); keep a policy with `with_config(child_limits=...)` or assign the attribute |
 | `capacity_check` | `None` (per-call / `with_config`, no ctor param) | opt-in pre-spawn capacity sensing (issue #63): a dict like `{"memory_pct": 90.0, "pids_pct": 90.0}` makes ranger read the process's OWN cgroup v2 usage/limit (`memory.current`/`memory.max`, `pids.current`/`pids.max` — the entry located via `/proc/self/cgroup`, the v2 mount resolved from `/proc/mounts`, with the standard `/sys/fs/cgroup` as fallback: hybrid hosts mount v2 at `.../unified`) at the shared prep seam — BEFORE any spawn, on BOTH transports — and REFUSE the run with `RangerCapacityError` when usage already exceeds the threshold percentage of max, instead of launching doomed children to learn the ceiling. Values are percentages in (0, 100]; validated at the shared options seam (`ValueError` before any snapshot or spawn). Honest negatives are documented no-ops that PROCEED, never a fabricated verdict and never a failed run: cgroup v1 hosts, hidden/unreadable cgroup or proc files, and `"max"` = no limit (nothing to refuse against). The refusal is a distinct pre-spawn failure — NOT `RangerHarnessError.capacity` — and is never retried. See [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing). No ctor keyword (the parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`/`child_limits`); keep a policy with `with_config(capacity_check=...)` or assign the attribute |
+| `board` | `None` (per-call / `with_config` / `Board.attach`, no ctor param) | opt-in shared board (issue #68): a `ranger.Board` the CALLER created and attached this agent to (usually `board.attach(agent, name=...)`, sugar for `with_config(board=..., board_name=...)`). Turns on BOTH seams: every COMPLETED `ask`/`do`/`edit`/`write` posts one `{name, ts, label, text}` row (loop rounds per completed round; async twins identical; errored/interrupted runs and pure fact labels NEVER post), and every dialogue composition prepends the latest rows as a NOT-verified read-back block. Validated at the shared options seam (`ValueError` on non-Board values, before any snapshot or spawn); off by default means byte-identical composed prompts. No ctor keyword (the parameter budget, like the other policy knobs); keep a policy with `with_config(board=...)` or assign the attribute. See [Shared board](#shared-board) |
+| `board_name` | `None` (set by `Board.attach()`; `with_config`) | this agent's name on its board — every row it posts is labeled with it, so readers see who said what. Must be a non-empty str whenever `board` is set (a nameless row is nobody's voice); a `board_name` without a `board` refuses at the seam as a typo |
+| `board_budget` | `4000` (per-call / `with_config`, no ctor param) | cap in characters of the board read-back block: latest-first rows within this many chars, oldest rows dropped WHOLE (never a partial row), fixed NOT-verified header on top. Validated at the shared options seam exactly like `skills_budget` (a positive int) |
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
@@ -354,7 +357,8 @@ Returns a **copy** of the agent with settings overridden (the original is
 untouched). Accepts every constructor run-setting plus `cwd` (normalized to
 an absolute path; `cwd=None` restores the process-cwd default) and the
 per-call run options (`memory_budget`, `skills_budget`, `dry_run`,
-`evidence`, `env_deny`, `run_log`) — everything in `_RUN_KEYS`. Unknown keys raise
+`evidence`, `env_deny`, `run_log`, `board`, `board_name`, `board_budget`)
+— everything in `_RUN_KEYS`. Unknown keys raise
 `TypeError`. The copy takes a
 **snapshot** of `context` and `last` — the two agents' histories diverge
 from the copy point on. Per-agent mutable state is never shared either:
@@ -744,7 +748,7 @@ for r in results:
 | `context_summarize()` | Asks the agent for a digest of the recorded history; history left untouched. | `str` (empty if no history) |
 | `context_compact()` | Replaces the whole history with one `{"role": "system", "content": digest}` message — future runs recall a bounded summary. | `str` digest |
 | `context_clear()` | Wipes the recorded context. | the previous list |
-| `quote(prompt, label="run", **ov)` | Prices a run before paying: composes the exact prompt the matching run would send (same seam, zero spawns, no state change) and measures it. `segments` splits the bill into `request`/`recall`/`grants`/`effort`/`other`; `est_tokens_in` rounds chars/4 (an estimate, not a bill). A bad spec raises here, for free. | dict, see [commands.md](commands.md) |
+| `quote(prompt, label="run", **ov)` | Prices a run before paying: composes the exact prompt the matching run would send (same seam, zero spawns, no state change) and measures it. `segments` splits the bill into `request`/`board`/`recall`/`grants`/`effort`/`other`; `est_tokens_in` rounds chars/4 (an estimate, not a bill). A bad spec raises here, for free. | dict, see [commands.md](commands.md) |
 
 ## Run audit log
 
@@ -818,8 +822,73 @@ for line in Path("audit/session.jsonl").read_text().splitlines():
 ```
 
 Relative paths resolve against the Python process's working
-directory, not the agent's `cwd` (the log is the CALLER's artifact).
+directory, not the agent's `cwd` (the log is the CALLER'S artifact).
 `examples/monitoring/audit_trail.py` is a runnable walkthrough.
+
+## Shared board
+
+`ranger.Board` (issue #68, phase 1) is the opt-in **cross-agent
+visibility** channel — the FULL-TEXT READ-BACK sibling of the run log:
+the run log is a digest-only audit trail for YOUR tools and is never
+read back, while the board is read back INTO composed prompts so
+attached agents can see each other's completed reports. No runtime,
+no scheduler, no auto-discovery: an agent sees the board only because
+YOU created it and attached the agent, and the board is the ONLY
+thing an `attach()` shares — the returned clone keeps fresh
+`context`/`costs` containers (the issue-#21 lesson, made a feature).
+
+```python
+board = ranger.Board()
+scout = board.attach(ranger.Ranger(cwd="repo"), name="scout")
+fixer = board.attach(ranger.Ranger(cwd="repo"), name="fixer")
+scout.do("reproduce the parser failure and report it")
+fixer.do("reproduce the parser failure scout reported on the board")
+board.rows()   # read-only: [{"name", "ts", "label", "text"}], latest-first
+board.post("caller-side note", name="ci")   # manual note
+board.clear()  # explicit wipe, returns what was cleared
+```
+
+The two seams, both built on existing contracts:
+
+- **WRITE (run completion, where the run log fires)**: every COMPLETED
+  `ask`/`do`/`edit`/`write` — so every loop round, on the sync and the
+  async transport alike — appends exactly ONE row
+  `{name: board_name, ts, label, text: the answer}`. Errored and
+  interrupted runs never post (law 3: nothing is claimed), and pure
+  fact labels (`check`, `critique`, `diagnose`, `extract`, `lint`,
+  `read`, `search`, `summarize`, `test`, `trace`) never post.
+- **READ (prompt composition)**: dialogue compositions prepend the
+  board's rows, latest-first within `board_budget` chars (default
+  4000; per-call or `with_config`, validated like `skills_budget`),
+  oldest rows dropped WHOLE — never a partial, garbled row. The block
+  sits between the grants block and the recall block, carries the
+  debate's battle-tested framing VERBATIM ("NOT verified — challenge
+  it with facts if it is wrong") so peer prose enters as claims to
+  challenge, never as facts, and includes the agent's OWN rows (it is
+  a record; continuity). Verdicts never see peer chat: `_PURE_LABELS`
+  compositions are byte-identical with or without a board (law 4
+  corollary). `quote()` prices the block as its own
+  `segments["board"]` entry — zero when off.
+
+Policies: `board`/`board_name`/`board_budget` are run options
+(`with_config(board=..., board_name=...)`, per-call, or instance
+attributes; `Board.attach()` is the sugar). All three validate at the
+shared options seam — a non-Board value, a missing/empty name
+under a set board, or a non-positive budget refuses with `ValueError`
+BEFORE any snapshot or spawn; a duplicate attach name refuses at
+attach time. Off by default: with no board, composed prompts are
+byte-identical to a no-board run and nothing is ever posted or read.
+
+Honesty rules: the board is NOT a fact store (peer prose is claims —
+the framing enforces that), NOT durable (a plain in-memory list;
+`clear()` is the explicit wipe) and deliberately socket/IPC-free.
+With several attached agents running concurrently the block reflects
+the board at COMPOSE time — read-your-writes is never promised
+(documented nondeterminism, not solved). Composing two attached
+agents through `par_map` is the same two seams: each fan-out call
+posts its row at completion and the follow-up dialogue run reads both.
+
+`examples/multiagent/board.py` is a runnable walkthrough.
 
 ## Costs — the cumulative ledger
 

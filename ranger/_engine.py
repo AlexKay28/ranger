@@ -23,9 +23,16 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
+# issue #68: the shared board — its class (the seam's type check),
+# its read-side render and its write-side completion hook, one source
+from ._board import Board, board_block, post_completed_run
 # issue #63: the pre-spawn cgroup sensing gate + its threshold-spec
 # dict (the validator pins known keys against it) live in _capacity
 from ._capacity import _capacity_gate, _CAPACITY_FILE_SPECS
+# issue #68: the shared board's policy validators live in its own
+# module (the _capacity.py pattern) — engine calls them at the seam
+from ._board import board_block, post_completed_run, \
+    validate_board, validate_board_budget
 
 # direct binding, deliberately NOT subprocess.Popen: the sync transport
 # and gate() keep separate patch seams, so a test faking one never
@@ -650,6 +657,10 @@ class EngineMixin:
         # the pre-spawn sensing policy validates here too (issue #63),
         # same seam discipline as its two policy predecessors
         self._validate_capacity_check(opts.get("capacity_check"))
+        # the shared-board policies validate here too (issue #68): a
+        # bad board/name/budget refuses before any snapshot or spawn
+        validate_board(opts.get("board"), opts.get("board_name"))
+        validate_board_budget(opts.get("board_budget"))
         # the env_deny rail validates here too, so even a mutating
         # command refuses a malformed spec before any snapshot
         _normalize_env_names("env_deny", opts.get("env_deny"))
@@ -759,6 +770,19 @@ class EngineMixin:
             + "\n\n"
         )
 
+    def _board_block(self, o: dict, label: str) -> str:
+        """The shared-board read-back block ('' when off or pure).
+
+        Issue #68's READ half — one thin engine hook; the contract
+        lives in `ranger._board` (budget walk, framing, honesty
+        rules). The "" keeps composed prompts byte-identical for pure
+        labels and no-board agents alike.
+        """
+        if o.get("board") is None or label in _PURE_LABELS:
+            return ""
+        return board_block(o["board"],
+                           o.get("board_budget") or self.board_budget)
+
     def _recall_block(self, o: dict, label: str) -> str:
         """The exact recall block ('' when recall is off for this label).
 
@@ -797,17 +821,22 @@ class EngineMixin:
     def _compose_prompt(self, prompt: str, o: dict, label: str,
                         use_memory: bool, prose_grants: "list[str]",
                         effort: str) -> str:
-        """Recall block + skill grants + effort directives, in order.
+        """Recall block + board block + skill grants + effort directives.
 
-        Grants prepended first, then recall (bounded by memory_budget,
-        never allowed to be overwritten by anything), the request, and
-        the effort directive appended last. One assembly of the named
+        Grants prepended first, then the shared-board read-back block
+        (issue #68 — an opt-in block that is "" unless the caller
+        attached a board, so the no-board composition stays
+        byte-identical), then recall (bounded by memory_budget, never
+        allowed to be overwritten by anything), the request, and the
+        effort directive appended last. One assembly of the named
         blocks — `quote()` measures the same blocks it prices.
         """
         if not use_memory:
             return (self._grants_block(prose_grants)
+                    + self._board_block(o, label)
                     + prompt + self._effort_directive(effort))
         return (self._grants_block(prose_grants)
+                + self._board_block(o, label)
                 + self._recall_block(o, label)
                 + prompt + self._effort_directive(effort))
 
@@ -998,6 +1027,10 @@ class EngineMixin:
         # the costs_delta it records must see the ledger AFTER the
         # merge, a memory record and the append cannot interleave
         self._run_log_ok(prep)
+        # the board's WRITE half (issue #68), on the same completion
+        # seam: ONE row per COMPLETED eligible dialogue run — errored
+        # and interrupted runs never reach here, so they claim nothing
+        post_completed_run(prep["o"], label, answer)
         return answer
 
     def _sync_transport(self, cmd, o, prep, _finish):

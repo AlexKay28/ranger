@@ -126,6 +126,14 @@ Use the smallest fitting pattern:
 
 - `second_opinion(other, prompt)` — compare two answers; disagreement is the
   signal, not a vote.
+- `ranger.Board()` — an opt-in cross-agent read-back channel (issue #68):
+  `board.attach(agent, name=...)` (a `with_config` clone that shares ONLY
+  the board), then every completed `ask`/`do`/`edit`/`write` posts a named
+  row and every later dialogue run reads the latest rows back — framed
+  "(NOT verified — challenge it with facts if it is wrong)", budgeted by
+  `board_budget`, pure fact label runs excluded on BOTH sides. Subject to
+  law 4: the board is explicit Python state the caller created, never a
+  ambient fact store.
 - `review(subject, author=...)` — strict `VERDICT`, `FINDINGS`, `CHANGES`.
 - `verify_claims(list_of_claims)` — one run, a PASS/FAIL/UNCERTAIN table;
   claims stay unverifiable statements until checked against the repo.

@@ -183,6 +183,9 @@ class CommandsMixin:
         chars_total = len(prep["full_prompt"])
         segments = {
             "request": len(prompt),
+            # the shared-board block rides the same composer, so the
+            # quote prices it (issue #68) — "" prices as 0 when off
+            "board": len(self._board_block(o, label)),
             "recall": len(self._recall_block(o, label)) if o["memory"] else 0,
             "grants": len(self._grants_block(prose_grants)),
             "effort": len(self._effort_directive(effort)),
@@ -200,8 +203,10 @@ class CommandsMixin:
 
         Returns `{"backend", "label", "chars_total", "est_tokens_in",
         "segments", "skill_files"}` where `segments` splits the prompt
-        into `{"request", "recall", "grants", "effort", "other"}` —
-        `other` is the inline skill-file bodies and their headers on
+        into `{"request", "board", "recall", "grants", "effort",
+        "other"}` — `board` is the opt-in shared-board read-back block
+        (issue #68; 0 when no board is attached) and `other` is the
+        inline skill-file bodies and their headers on
         backends without native attachment. `est_tokens_in` divides the
         chars by APPROX_CHARS_PER_TOKEN (≈4): a rough estimate, not a
         bill. Output tokens cannot be quoted honestly — they depend on

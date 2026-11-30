@@ -168,7 +168,7 @@ def test_commands_catalog_matches_shipped_surface():
     """The ✅ tier of commands.md must equal the real public API, no drift."""
     shipped_area, planned_area = _catalog_sections(COMMANDS_TEXT)
     catalog = set(_CATALOG_HEADER.findall(shipped_area))
-    expected = set(PUBLIC_METHODS) | {"debate"}
+    expected = set(PUBLIC_METHODS) | {"debate", "Board"}
     assert catalog == expected, (
         f"commands.md ✅ tier drifted: undocumented {expected - catalog}, "
         f"ghost entries {catalog - expected} — sync docs/commands.md with "
