@@ -49,7 +49,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `ranger/_debate.py` | The module-level composition: the two-agent `debate()` |
 | `ranger/_safety.py` | `SafetyMixin`: allow/deny path predicates and pre/post guards around mutating commands (law 4) |
 | `ranger/_snapshots.py` | `SnapshotMixin`: git snapshot/rollback/commit rails — hidden-ref snapshots via a temporary index, ref pruning, no destructive verbs |
-| `ranger/_loops.py` | `LoopsMixin`: gate evidence and verdicts, `until`/`attempt`/`resolve`/`fix` — bounded, mechanical, never a sympathy pass |
+| `ranger/_loops.py` | `LoopsMixin`: gate evidence and verdicts, `until`/`attempt`/`resolve`/`fix` (plus their `until_async`/`resolve_async` twins over the same bounded skeleton) — bounded, mechanical, never a sympathy pass |
 | `ranger/_multi.py` | `MultiMixin`: `verify_claims`, `review`, `challenge`, `second_opinion`, `refine_with` — frozen reply contracts, adversarial by construction |
 | `ranger/_commands.py` | `CommandsMixin`: the dialogue/fact commands, async twins, `par_map` — thin frozen prompts over the transport engine |
 | `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, sync+async spawn/kill/complete pipelines, the costs ledger |
@@ -117,7 +117,7 @@ ranger/
 │   ├── _backends.py            5 CLI adapters + register_backend() (labeled seam)
 │   ├── _engine.py              transport engine: validate → compose → spawn → complete
 │   ├── _commands.py            23 command wrappers, async twins, par_map, with_config
-│   ├── _loops.py               until/attempt/resolve/fix on one bounded skeleton
+│   ├── _loops.py               until/attempt/resolve/fix (+ _async twins) on one bounded skeleton
 │   ├── _multi.py               review/challenge/second_opinion/refine_with/verify_claims
 │   ├── _debate.py              module-level two-agent debate()
 │   ├── _safety.py              allow/deny/dry_run rails + delta post-check
@@ -134,7 +134,7 @@ ranger/
 
 ## Quality posture
 
-- 519 tests <!-- tests:519 -->, well under the enforced 60-second suite
+- 535 tests <!-- tests:535 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before
