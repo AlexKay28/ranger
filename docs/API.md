@@ -251,7 +251,10 @@ changed, and what failed. This is "run it like from the CLI".
 Bounded single-file mutation. `file` may be absolute or relative to the
 agent's `cwd`; ranger resolves it to an absolute existing path, instructs the
 agent to modify **only** that file, and returns the agent report only after its
-mtime changed. A missing, removed, or unchanged target raises `RangerError`.
+**bytes changed**: ranger digests the target's content (SHA-256) before the run
+and again after, so a touch-only or identical rewrite cannot pass, and a real
+change is never missed to filesystem-tick granularity. A missing, removed, or
+unchanged target raises `RangerError`.
 Use `do()` when the task legitimately needs to create, edit, rename, or delete
 multiple files.
 
@@ -787,7 +790,7 @@ methods remain the primary API.
 - `write_async(task, path=None, **ov) -> str` — twin of `write()`; same
   "file must exist afterwards" post-check
 - `edit_async(file, instruction, **ov) -> str` — twin of `edit()`; same
-  "target must have been modified" mtime post-check
+  "target bytes must have changed" SHA-256 digest post-check
 - `check_async(condition, **ov) -> bool` — twin of `check()`; the strict
   YES/NO verdict grammar is the shared parser, not a copy, and the
   `evidence=True` option shapes the return exactly like `check()`'s
@@ -1063,8 +1066,9 @@ Mechanics, pinned by mocked tests:
 
 1. **Named targets** (`edit(file)`, `write(path)`) are checked against
    the rails BEFORE the subprocess is spawned — a refused target never
-   costs a harness call. The mtime/file post-checks stay: an `edit()`
-   must still actually touch its one allowed file.
+   costs a harness call. The post-checks stay: an `edit()` must still
+   actually change its one allowed file's bytes (content digest, issue
+   #48 — a touch or identical rewrite fails honestly).
 2. **Target-less mutation** (`do`) cannot know its paths up front, so
    with rails active ranger REQUIRES a verifiable working tree: cwd
    must be a git repo (probed before the spawn — an unverifiable
