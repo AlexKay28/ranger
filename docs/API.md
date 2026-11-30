@@ -1131,8 +1131,15 @@ Mechanics, pinned by mocked tests:
    `git status --porcelain` **before** the round and checks the
    **delta** after it: only paths that are NEW to that pre-run baseline
    — or whose XY status pair CHANGED versus it — are judged against
-   the rails. Pre-existing dirt outside the rails is never blamed on
-   the agent; a violation raises `RangerError` naming the paths
+   the rails. Deletions are part of the delta (issue #47): a path the
+   baseline captured as `??` (untracked) that is ABSENT from the
+   post-run records was DELETED by the round, and the two record maps
+   are key-diffed so the vanished entry is judged like any other
+   touched path — deleting a denied path is as much a violation as
+   creating one. Tracked deletions need no such lift: they stay in
+   status as a ` D` record and ride the ordinary delta, reported
+   exactly once. Pre-existing dirt outside the rails is never blamed
+   on the agent; a violation raises `RangerError` naming the paths
    honestly. Stated limit: a file already modified before the run that
    the agent modifies AGAIN without changing its status pair (both
    snapshots say ` M`) is indistinguishable in porcelain status from

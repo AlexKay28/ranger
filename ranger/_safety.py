@@ -6,7 +6,8 @@ import asyncio
 from pathlib import Path
 
 from ._util import (_normalize_patterns, _path_matches, RangerError,
-                    RAISED_PATHS_LISTED, _porcelain_changed_z)
+                    RAISED_PATHS_LISTED, _porcelain_changed_z,
+                    _rails_delta_z)
 
 
 class SafetyMixin:
@@ -105,10 +106,14 @@ class SafetyMixin:
         exists and it does not match it.
 
         `baseline` (audit fix): the pre-run `{path: XY}` map captured
-        by `_guard_do`. When present, ONLY the delta counts — a path
-        ENTRIES-new to the baseline, or whose XY status pair CHANGED
-        vs the baseline. Pre-existing dirt outside the rails must
-        never be blamed on the agent.
+        by `_guard_do`. When present, ONLY the delta counts — see
+        `_rails_delta_z` (_util.py): entries new to the baseline, XY
+        pairs changed vs it, PLUS (issue #47) baseline-`??` paths
+        ABSENT from the post-run records, i.e. untracked files the
+        run DELETED (their records vanish, so the two maps are
+        key-diffed; tracked deletions stay visible as ` D` and need
+        no lift). Pre-existing dirt outside the rails must never be
+        blamed on the agent.
         """
         # audit fix (issue #34): same `-uall` as `_guard_do` — without
         # it a brand-new untracked directory arrives as ONE collapsed
@@ -118,10 +123,9 @@ class SafetyMixin:
         # match → silent deny bypass).
         porcelain = self._git("-c", "core.quotepath=false",
                               "status", "--porcelain", "-z", "-uall")
-        changed = _porcelain_changed_z(porcelain)
-        if baseline is not None:
-            changed = {p: xy for p, xy in changed.items()
-                       if baseline.get(p) != xy}
+        post = _porcelain_changed_z(porcelain)
+        changed = post if baseline is None \
+            else _rails_delta_z(baseline, post)
         violations = []
         for p in changed:
             if deny and _path_matches(p, deny, root) \
@@ -139,12 +143,17 @@ class SafetyMixin:
 
         Delta rule (stated honestly): the rails judge only what the
         run CHANGED vs the pre-run baseline — a path whose (path, XY)
-        entry is new, or whose XY pair differs from its baseline entry.
-        A file that was ALREADY modified before the run and that the
-        agent modified again WITHOUT changing its XY pair (e.g. both
-        snapshots say " M") looks identical in `git status` to the
-        pre-existing dirt, so this check cannot catch it — a stated
-        limit of judging by porcelain status alone, not a lie.
+        entry is new, whose XY pair differs from its baseline entry,
+        or (issue #47) a baseline-`??` UNTRACKED path absent from the
+        post-run records: a deleted untracked file leaves no record
+        at all, so the two record maps are key-diffed and the vanished
+        entry counts as touched. Tracked deletions stay visible as a
+        ` D` record and ride the ordinary delta. A file that was
+        ALREADY modified before the run and that the agent modified
+        again WITHOUT changing its XY pair (e.g. both snapshots say
+        " M") looks identical in `git status` to the pre-existing
+        dirt, so this check cannot catch it — a stated limit of
+        judging by porcelain status alone, not a lie.
         """
         if dry_run or not (allow or deny):
             return

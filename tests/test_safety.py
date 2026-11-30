@@ -703,3 +703,126 @@ class TestRealGitCommitBrandNewUntrackedDirs:
             assert sha[:7] in named and "src/new.py" in named
         finally:
             shutil.rmtree(repo, ignore_errors=True)
+
+
+# --------------------------------------------------------------------- #
+# issue #47: the do() rails delta was blind to DELETIONS of pre-existing
+# untracked files. A `?? path` captured in the pre-run baseline and
+# DELETED by the run simply vanishes from the post-run `-z` records —
+# not new, not XY-changed, never iterated — so deleting a denied path
+# was invisible to `_path_violations` (deleted TRACKED files are safe:
+# they stay in status as ` D`). Sibling of the #34/#36 `-uall` class
+# (those fixed ADDITIONS only). The fix key-diffs the baseline records
+# against the post-run records: a baseline-`??` path ABSENT post-run
+# was deleted by the round and is judged by the rails like any other
+# touched path. Pinned on a REAL git repo (the vanishing act is real
+# porcelain behavior our mocks cannot regress).
+
+class TestRealGitUntrackedDeletions:
+    """issue #47: deletions of baseline-untracked paths — real git.
+
+    `_guard_do`/`_check_do_after` run real git here; the only faked
+    thing is the "harness side effect itself", replaced by the direct
+    filesystem mutation the round would have made."""
+
+    def test_denied_untracked_deletion_now_raises(self):
+        # the issue repro: pre-existing UNTRACKED secrets/tmp.pem under
+        # deny=["secrets/**"], deleted by the round's side effect —
+        # pre-fix the deletion vanished from porcelain and passed
+        repo = _real_repo()
+        try:
+            (Path(repo) / "secrets").mkdir()
+            hidden = Path(repo) / "secrets" / "tmp.pem"
+            hidden.write_text("KEY\n")
+            agent = Ranger(cwd=repo, model="m", deny=["secrets/**"])
+            allow, deny, dry, root, baseline = agent._guard_do({})
+            assert "secrets/tmp.pem" in baseline    # captured as ??
+            hidden.unlink()                 # the round's "side effect"
+            with pytest.raises(RangerError,
+                               match=r"do\(\) touched paths outside the "
+                                     r"safety rails: .*secrets/tmp\.pem"):
+                agent._check_do_after(allow, deny, dry, root, baseline)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_denied_untracked_creation_still_raises(self):
+        # inverse control: the #34/#36 class (ADDITIONS) must not
+        # regress — a denied untracked path created by the round
+        # keeps firing
+        repo = _real_repo()
+        try:
+            agent = Ranger(cwd=repo, model="m", deny=["secrets/**"])
+            allow, deny, dry, root, baseline = agent._guard_do({})
+            (Path(repo) / "secrets").mkdir()
+            (Path(repo) / "secrets" / "tmp.pem").write_text("KEY\n")
+            with pytest.raises(RangerError,
+                               match=r"secrets/tmp\.pem"):
+                agent._check_do_after(allow, deny, dry, root, baseline)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_allowed_untracked_deletion_passes_honestly(self):
+        # not a blanket "any deletion is fine": a deletion INSIDE an
+        # allow= rail passes, because the delta is judged by the same
+        # deny/allow predicates as every other touched path
+        repo = _real_repo()
+        try:
+            (Path(repo) / "src").mkdir()
+            scratch = Path(repo) / "src" / "draft.py"
+            scratch.write_text("wip\n")
+            agent = Ranger(cwd=repo, model="m", allow=["src/**"])
+            allow, deny, dry, root, baseline = agent._guard_do({})
+            scratch.unlink()
+            agent._check_do_after(allow, deny, dry, root, baseline)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_out_of_allow_untracked_deletion_raises(self):
+        # the allow side of the lift: an untracked path OUTSIDE the
+        # allow list deleted by the round is outside the rails too
+        repo = _real_repo()
+        try:
+            stray = Path(repo) / "stray.txt"
+            stray.write_text("wip\n")
+            agent = Ranger(cwd=repo, model="m", allow=["src/**"])
+            allow, deny, dry, root, baseline = agent._guard_do({})
+            stray.unlink()
+            with pytest.raises(RangerError,
+                               match=r"stray\.txt"):
+                agent._check_do_after(allow, deny, dry, root, baseline)
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+
+    def test_tracked_deletion_reported_once_same_shape(self):
+        # tracked deletions keep riding the ORDINARY delta (they stay
+        # in status as ` D`): reported EXACTLY ONCE — the issue-#47
+        # key-diff lift must not double-count them — and with the same
+        # error payload shape as every rails violation
+        repo = _real_repo()
+        try:
+            agent = Ranger(cwd=repo, model="m", deny=["tracked.txt"])
+            # clean tracked.txt deleted by the round: a post-run-new
+            # ` D` record
+            allow, deny, dry, root, baseline = agent._guard_do({})
+            (Path(repo) / "tracked.txt").unlink()
+            with pytest.raises(RangerError) as exc:
+                agent._check_do_after(allow, deny, dry, root, baseline)
+            msg = str(exc.value)
+            assert msg.startswith(
+                "do() touched paths outside the safety rails: ")
+            assert msg.count("tracked.txt") == 1    # once, not twice
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
+        repo = _real_repo()
+        try:
+            # a tracked file ALREADY " M" at baseline, deleted by the
+            # round: XY changed (` M` -> ` D`), so the delta flags it
+            agent = Ranger(cwd=repo, model="m", deny=["tracked.txt"])
+            (Path(repo) / "tracked.txt").write_text("dirt\n")
+            allow, deny, dry, root, baseline = agent._guard_do({})
+            (Path(repo) / "tracked.txt").unlink()
+            with pytest.raises(RangerError) as exc:
+                agent._check_do_after(allow, deny, dry, root, baseline)
+            assert str(exc.value).count("tracked.txt") == 1
+        finally:
+            shutil.rmtree(repo, ignore_errors=True)
