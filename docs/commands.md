@@ -130,6 +130,9 @@ naming where the excerpt ends; prompt spend stays yours to bound.
 ### `until(goal, max_iter=5, gate_cmd=None, condition=None, rollback_on_fail=False, token_budget=None) -> dict`
 The loop primitive. Each iteration: `ask` for ONE next step, `do` it, then a
 mechanical verdict — `gate_cmd` (pure exit code) or `condition` (agent YES/NO).
+The round's `do()` executes the COMPLETE goal plus the planned step — and on
+retries the previous gate's diagnostic output — so even a `memory=False`
+agent works against the full contract, never a collapsed one-liner.
 Returns `{"achieved", "iterations", "steps", "report"}`; exhausted budget means
 `achieved: False`, honestly, never a sympathy iteration. The gate is also
 evaluated **before** any work: a green-up-front gate returns

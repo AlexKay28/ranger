@@ -10,7 +10,7 @@ import time
 from ._util import (_LOG, _clip, _interrupt_payload, _kill_tree,
                     RangerError, GATE_OUT_CLIP,
                     DIAGNOSIS_CLIP, APPROX_CHARS_PER_TOKEN)
-from ._contracts import _plan_prompt
+from ._contracts import _exec_prompt, _plan_prompt, _plan_step_prompt
 
 # process-wide pre-loop tag counter: two rollback loops started inside
 # the same second (or two agents in one process) can never collide (#23)
@@ -190,21 +190,22 @@ class LoopsMixin:
             result["rolled_back"] = False
             result["rollback"] = {"tag": snap_tag, "error": str(exc)}
 
-    def _until_round(self, goal, gate_cmd, condition, steps, ov):
+    def _until_round(self, goal, gate_cmd, condition, steps, ov,
+                     last_gate=None):
         """One until() round: ask a step, do it, gate it.
 
-        Returns (step, report, ok, last_gate) — the caller owns budget
-        and honesty rules; this helper never decides them.
+        The do() prompt is built from the frozen `_exec_prompt` (law 1):
+        the COMPLETE goal plus the planned step — and on retries the
+        latest gate diagnostic — so a memoryless execution call still
+        sees the full contract, never a collapsed one-liner (issue #41).
+        The planning ask keeps its one-line step; the `steps` list
+        stays one-liners. Returns (step, report, ok, last_gate) — the
+        caller owns budget and honesty rules; this helper never
+        decides them.
         """
         attempted = "\n".join(f"- {s}" for s in steps) or "- none"
-        step = self.ask(
-            f"Goal: {goal}\n"
-            f"Steps already attempted:\n{attempted}"
-            + "\n\nName ONE concrete, small next step toward the goal. "
-            "Reply with the step only, one line.",
-            **ov,
-        ).strip()
-        report = self.do(step, **ov)
+        step = self.ask(_plan_step_prompt(goal, attempted), **ov).strip()
+        report = self.do(_exec_prompt(goal, step, last_gate), **ov)
         return step, report, *self._verdict(goal, gate_cmd, condition, **ov)
 
     @staticmethod
@@ -341,7 +342,8 @@ class LoopsMixin:
 
         def _round(i):
             step, report, ok, last_gate = self._until_round(
-                goal, gate_cmd, condition, steps, ov)
+                goal, gate_cmd, condition, steps, ov,
+                progress["last_gate"])
             steps.append(step)
             progress["report"], progress["last_gate"] = report, last_gate
             _LOG.info("until iteration %d/%d · gate(%s) → %s",
@@ -383,7 +385,11 @@ class LoopsMixin:
         list of commands, run in order, short-circuiting on the first
         red — last_gate then carries a per-part breakdown) or `condition`
         (agent-verified YES/NO). With neither, the gate falls
-        back to `check("the goal is fully achieved: {goal}")`.
+        back to `check("the goal is fully achieved: {goal}")`. The do()
+        prompt is the COMPLETE goal plus the planned step — and, on
+        retries, the latest gate diagnostic — so a memoryless
+        execution call still sees the full contract, never a
+        collapsed one-liner (#41).
 
         Honesty rule 1: the gate is evaluated BEFORE any agent work. A
         gate that is green before iteration 1 is vacuous — the return is
@@ -467,13 +473,9 @@ class LoopsMixin:
         async def _round(i):
             attempted = "\n".join(f"- {s}" for s in steps) or "- none"
             step = (await self.ask_async(
-                f"Goal: {goal}\n"
-                f"Steps already attempted:\n{attempted}"
-                + "\n\nName ONE concrete, small next step toward the goal. "
-                "Reply with the step only, one line.",
-                **ov,
-            )).strip()
-            report = await self.do_async(step, **ov)
+                _plan_step_prompt(goal, attempted), **ov)).strip()
+            report = await self.do_async(
+                _exec_prompt(goal, step, progress["last_gate"]), **ov)
             ok, last_gate = await self._verdict_async(
                 goal, gate_cmd, condition, **ov)
             steps.append(step)
@@ -514,7 +516,11 @@ class LoopsMixin:
         Same contract, same frozen prompts, byte-identical result dicts
         as until() — the round body awaits the primitive async twins
         (`ask_async`, `do_async`, and `check_async` for condition /
-        check-fallback verdicts), while the `gate_cmd` verdict keeps the
+        check-fallback verdicts), building the planning and execution
+        prompts from the SAME frozen `_plan_step_prompt` /
+        `_exec_prompt` templates as the sync round (#41) — the full
+        goal, the planned step and the latest gate diagnostic travel
+        with do_async() too. The `gate_cmd` verdict keeps the
         BLOCKING subprocess seam exactly as the sync path runs it (no
         thread executor — the same inline-blocking parity `do_async`
         and `check_async` apply to their own sync post-check helpers).

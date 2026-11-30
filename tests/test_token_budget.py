@@ -22,7 +22,7 @@ def _spending_loop(agent, chars_per_round=4000):
 
     def _do(goal, **ov):
         agent._costs["chars_in"] += chars_per_round
-        return f"worked on {goal}"
+        return "worked on a step"
 
     def _ask(prompt, **ov):
         agent._costs["chars_in"] += chars_per_round
