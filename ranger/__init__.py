@@ -207,6 +207,20 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: bypass the rail.
     env_deny = None
 
+    #: per-run default for the opt-in run audit log: None = off, zero
+    #: behavior change and zero filesystem effects. Set the JSONL path
+    #: per call (`agent.do(goal, run_log="session.jsonl")`), keep a
+    #: policy with `with_config(run_log=...)`, or assign the attribute.
+    #: Every COMPLETED run (sync and async twins — so every loop round
+    #: too) and every completed gate() evaluation then appends ONE
+    #: honest record: timestamp, label, backend+model, a prompt DIGEST
+    #: (char count + SHA-256 prefix — never the text), the last gate
+    #: verdict when one exists, and the per-run costs delta; an errored
+    #: run names its exception class instead. No ctor keyword exists
+    #: (the ctor sits at its 22-parameter budget, the same trade
+    #: skills_budget/evidence/env_deny made).
+    run_log = None
+
     def __init__(
         self,
         model: str | None = None,

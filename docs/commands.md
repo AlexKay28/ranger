@@ -29,10 +29,13 @@ Immutable-configured copy of the agent — keep a fast one and a smart one side
 by side. Accepts any of `model`, `timeout`, `auto`, `session`, `agent`,
 `mode`, `title`, `thinking`, `pretty`, `memory`, `memory_budget`, `skills`,
 `effort`, `stats`, `backend`, `retries`, `env`, `allow`, `deny`, `dry_run`,
-`skills_budget`, `evidence`, `env_deny` — every per-call run option — plus
-`cwd` (agent identity). Unknown keys raise `TypeError`; the policy-only trio
-`skills_budget`/`evidence`/`env_deny` has no constructor keyword, so
-`with_config` is its only policy path.
+`skills_budget`, `evidence`, `env_deny`, `run_log` — every per-call run
+option — plus `cwd` (agent identity). Unknown keys raise `TypeError`; the
+policy-only set `skills_budget`/`evidence`/`env_deny`/`run_log` has no
+constructor keyword, so `with_config` is its only policy path
+(`run_log=<jsonl path>` turns on the append-only audit trail: one honest
+record per completed run and gate — see the Run audit log section of
+docs/API.md).
 
 ### Per-call overrides
 Every command method takes the same run settings as keywords for that single
@@ -45,6 +48,9 @@ Child-env rail: `env_deny=[names]` — environment names stripped from the
 spawned harness child after the `env=` overlay (an explicit `env={...}`
 cannot bypass it; `env_deny=None` keeps today's byte-identical
 inheritance; keep a policy with `with_config(env_deny=[...])`).
+Audit trail: `run_log="session.jsonl"` (per-call or
+`with_config(run_log=...)`) appends one honest JSONL record per
+completed run and gate — prompt digested, never the text.
 Targeted edits are checked before any subprocess spawns; `do()` probes
 git-verifiability up front, snapshots the pre-run `git status`, and
 audits only the DELTA of that snapshot (paths new to it, or whose XY
@@ -374,7 +380,9 @@ Fully mechanical sibling of `check` — no model at all: a shell command whose
 exit code decides. `agent.gate("python -m pytest -q")`. In `until`, `attempt`
 and `resolve`, `gate_cmd` also accepts a **list** of commands — run in order,
 short-circuiting on the first red, with a per-part breakdown in `last_gate`
-so a failure names the exact sub-check that tripped.
+so a failure names the exact sub-check that tripped. With a `run_log`
+policy active, each completed gate evaluation appends its own audit
+record (command digested like a prompt, never the text).
 
 ## ✅ Shipped — snapshots & rollback (issue #7)
 

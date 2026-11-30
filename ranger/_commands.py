@@ -8,8 +8,10 @@ import uuid
 from pathlib import Path
 
 from ._util import (RangerError, RangerTimeout, RangerHarnessError,
-                    _RUN_KEYS, APPROX_CHARS_PER_TOKEN,
+                    _LOG, _RUN_KEYS, APPROX_CHARS_PER_TOKEN,
                     SLUG_CLIP, UUID_HEX_CLIP)
+from ._runlog import (append_run_log, append_run_log_best_effort,
+                      costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import (_ASYNC_TWIN_METHODS,
                          _do_prompt, _edit_prompt, _write_prompt,
                          _search_prompt, _check_prompt,
@@ -775,6 +777,34 @@ class CommandsMixin:
                          list(call.get("args", [])), dict(call.get("kwargs", {}))))
         return await self._par_execute(seen, max_concurrency)
 
+    def _gate_record(self, command: str, status: str, costs_before: dict,
+                     ok=None, error=None) -> "dict | None":
+        """One honest audit record for a gate evaluation; None when off.
+
+        Gates are model-free, so backend/model stay absent (None) and
+        the "prompt" digested is the shell command line itself — the
+        log must never carry even command text (it can embed secrets).
+        A completed evaluation — green OR red — is status "ok" with
+        its verdict in `ok`; only a refusal (spawn failure) errors.
+        """
+        if self.run_log is None:
+            return None
+        record = {
+            "ts": utc_now_iso(),
+            "label": "gate",
+            "backend": None,
+            "model": None,
+            "prompt_chars": len(command),
+            "prompt_sha": digest_prefix(command),
+            "status": status,
+            "costs_delta": costs_delta(costs_before, self._costs),
+        }
+        if ok is not None:
+            record["ok"] = ok
+        if error is not None:
+            record["error"] = error
+        return record
+
     def gate(self, command: str, timeout: float | None = None) -> bool:
         """Mechanical boolean gate: run a shell command, return exit==0.
 
@@ -785,9 +815,30 @@ class CommandsMixin:
         The output tail of the last gate is kept in `self._gate_last`
         (or None) for until()'s evidence dict.
 
+        With a `run_log` policy active (instance attribute /
+        `with_config`), every completed gate evaluation — including
+        each until/resolve/fix round's gate — appends one audit record
+        of its own: the command digested like a prompt (never the
+        text), the verdict in `ok`, and a zero costs delta (gates never
+        touch the ledger).
+
             if agent.gate("python -m pytest -q"):
                 ...
         """
-        ok, out = self._gate_ev(command, timeout)
+        costs_before = dict(self._costs)
+        try:
+            ok, out = self._gate_ev(command, timeout)
+        except RangerError as exc:
+            record = self._gate_record(command, "error", costs_before,
+                                       error=type(exc).__name__)
+            if record is not None:
+                # best effort: a broken log must not mask the refusal
+                append_run_log_best_effort(self.run_log, record)
+            raise
         self._gate_last = (ok, out)
+        record = self._gate_record(command, "ok", costs_before, ok=ok)
+        if record is not None:
+            # the run seam's refusal contract: a missing run_log
+            # directory fails the gate call, never a silent skip
+            append_run_log(self.run_log, record)
         return ok

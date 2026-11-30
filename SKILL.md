@@ -68,6 +68,15 @@ an exit-code boolean and does not call a model.
   "chars_out", "tokens_in", "tokens_out", "wall_s"}`, real tokens once
   the backend reports them. Wrap a loop between `costs_reset()` and
   `agent.costs` for bounded per-work-item accounting.
+- Need durable evidence of WHAT ran (a multi-day loop leaves costs
+  cumulative and `last` one deep)? Set `run_log="session.jsonl"`
+  (per-call or `with_config(run_log=...)`) — an append-only JSONL file
+  that gains one honest record per completed run and gate evaluation:
+  timestamp, label, backend+model, a prompt DIGEST only (char count +
+  SHA-256 prefix, never the text), `last_gate` when present, the
+  exception class on errors, and the per-run `costs_delta`. Off by
+  default: zero behavior change, zero filesystem effects. A missing
+  parent directory refuses with `RangerError` — ranger never creates it.
 - `token_budget=N` on `until()`/`resolve()` bounds a loop by SPEND as
   well: the ledger is charged before every round (metric frozen at loop
   entry — real tokens when the backend reports them, else chars/4). The
