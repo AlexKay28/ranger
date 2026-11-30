@@ -20,6 +20,7 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `growth_loop.py` | Persona wish -> one goal -> acceptance gate -> log | ~5/cycle |
 | | `async_loop.py` | The `until_async` twin composed with other awaited work; same honesty contract | <= 2 rounds + gate |
 | | `par_map_loops.py` | Fan out independent bounded loops (until/resolve) via par_map's loop vocabulary | sum of loops |
+| | `fleet_sizing.py` | Size a cgroup-limited fleet BEFORE launching it: safe concurrency ≈ memcg limit ÷ per-runner RSS (0 agent calls) | **0** |
 | [`monitoring/`](monitoring/) | `project_health.py` | Read-only test status, actionable risks, telemetry | 1 + gate |
 | | `controls.py` | Gates, checks, bounded loops, stats, modes, skills, context | ~6 |
 | | `cost_control.py` | `quote()` a run before paying, trim recall, read `agent.costs` | 2 + quote (free) |
@@ -49,6 +50,9 @@ python examples/code-work/async_loop.py /path/to/project "python -m pytest -q"
 
 # fan out independent bounded loops; one honest result slot per loop
 python examples/code-work/par_map_loops.py /path/to/project
+
+# size a cgroup-limited fleet before launching it (0 agent calls)
+python examples/code-work/fleet_sizing.py 1024 120
 
 # independent read-only lookups overlapping via par_map
 python examples/backends/parallel_search.py "where is usage documented"

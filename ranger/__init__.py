@@ -41,7 +41,8 @@ import subprocess
 from pathlib import Path
 
 from ._util import (DEFAULT_MODEL, _LOG, _Spinner, _normalize_patterns,
-                    RangerError, RangerTimeout, RangerHarnessError)
+                    RangerError, RangerTimeout, RangerHarnessError,
+                    RangerCapacityError)
 from ._contracts import _ASYNC_TWIN_METHODS, _MEMORY_BUDGET
 from ._backends import (_Backend, _BACKEND_CLASSES, backends,
                         register_backend)
@@ -54,7 +55,8 @@ from ._commands import CommandsMixin
 from ._engine import EngineMixin
 
 __all__ = ["Ranger", "RangerError", "RangerTimeout", "RangerHarnessError",
-           "DEFAULT_MODEL", "register_backend", "backends", "debate"]
+           "RangerCapacityError", "DEFAULT_MODEL", "register_backend",
+           "backends", "debate"]
 __version__ = "0.10.0"
 
 # One-time staleness warning guard: a process that resolves a run to the
@@ -275,6 +277,37 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: Applies to harness child runs (sync and async twins); gate()
     #: and ranger's own git plumbing keep today's behavior.
     child_limits = None
+
+    #: per-run default for the opt-in pre-spawn capacity sensing (issue
+    #: #63): None (default) = off, byte-identical today — no cgroup read
+    #: ever happens. A dict like {"memory_pct": 90.0, "pids_pct": 90.0}
+    #: arms the ONE pre-spawn check both transports share (the prep
+    #: seam, so sync and async twins — and every loop round): before
+    #: any child is launched, ranger reads the process's OWN cgroup v2
+    #: usage/limit (memory.current/max, pids.current/max via
+    #: /proc/self/cgroup + the /sys/fs/cgroup mount) and REFUSES the
+    #: run with `RangerCapacityError` when usage already exceeds the
+    #: threshold percentage of the limit — the message carries the
+    #: measured numbers plus a sizing suggestion, instead of launching
+    #: doomed children to learn the ceiling. Honest negatives are
+    #: documented no-ops that PROCEED, never a fabricated verdict and
+    #: never a failed run: cgroup v1 hosts, hidden/unreadable cgroup
+    #: or proc files, and "max" (no limit configured — nothing to
+    #: refuse against). The refusal is a distinct pre-spawn failure:
+    #: NOT `RangerHarnessError.capacity` (post-run crash
+    #: classification) and never retried — a retry would burn budget
+    #: into a wall the check can already measure. Validated at the
+    #: shared options seam (unknown keys / values outside (0, 100]
+    #: refuse early, before any snapshot or spawn). Set per call
+    #: (`ask(..., capacity_check={"memory_pct": 90})`), keep a policy
+    #: with `with_config(capacity_check=...)`, or assign the attribute
+    #: — no ctor keyword (the parameter budget, the same trade
+    #: skills_budget/evidence/env_deny/run_log/lean_env/child_limits
+    #: made). Composes with leak-free fleet policy: `lean_env` makes
+    #: each child cheap, `child_limits` caps one runaway, and this
+    #: policy refuses to launch into a box that is ALREADY measured
+    #: full. Size the fleet with examples/code-work/fleet_sizing.py.
+    capacity_check = None
 
     def __init__(
         self,

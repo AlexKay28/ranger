@@ -23,6 +23,7 @@ _RUN_KEYS = (
     "pretty", "memory", "skills", "effort", "stats", "backend", "memory_budget",
     "retries", "env", "allow", "deny", "dry_run", "skills_budget",
     "evidence", "env_deny", "run_log", "lean_env", "child_limits",
+    "capacity_check",
 )
 
 # Quote/clip lengths (chars) — one named place per frozen number, so an
@@ -327,6 +328,27 @@ class RangerHarnessError(RangerError):
     """
 
     capacity = False
+
+
+class RangerCapacityError(RangerError):
+    """Raised when PRE-SPAWN capacity sensing refuses the run (issue #63).
+
+    The caller's ``capacity_check`` policy measured the process's OWN
+    cgroup v2 limits at the shared prep seam (before ANY harness
+    child is spawned) and usage is already past the policy's
+    threshold — launching a child just to watch it die is the
+    dishonest alternative. The message carries the MEASURED numbers
+    (current, max, percentage) plus a sizing suggestion.
+
+    Deliberately NOT a ``RangerHarnessError`` (and never
+    ``capacity=True``): that family classifies POST-RUN crash
+    signatures and paces retries, while this is a distinct PRE-SPAWN
+    refusal that is an honest failure — it does NOT count as a model
+    failure and is NEVER retried (a retry would burn budget into a
+    wall the check can already measure), so the transport retry loops
+    do not catch it. Still a ``RangerError`` subclass, so existing
+    ``except RangerError`` handlers keep working unchanged.
+    """
 
 
 # ---------------------------------------------------------------------- #

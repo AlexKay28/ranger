@@ -196,7 +196,13 @@ by budget, not hope: safe concurrency ≈ memcg limit ÷ measured per-runner RSS
 Per-child resource rails compose with it: `child_limits={"as_mb": 1024,
 "nproc": 64}` (per-call or `with_config`) arms each child with its own
 rlimits via a `prlimit` wrapper, so one runaway dies at ITS limit instead
-of eating the fleet's shared budget.
+of eating the fleet's shared budget. And sense the wall instead of
+discovering it: `capacity_check={"memory_pct": 90.0}` (per-call or
+`with_config`) reads your OWN cgroup v2 usage/limit before ANY spawn and
+refuses with `RangerCapacityError` — measured numbers in the message —
+rather than launching doomed runners; size the fleet with
+`examples/code-work/fleet_sizing.py` (safe concurrency ≈ memcg limit ÷
+per-runner RSS).
 Details: "Child process environment" in docs/API.md.
 
 ## Model discovery & configuration

@@ -42,6 +42,7 @@ pointed the agent.
 | `ranger.RangerError` | exception | Subclass of `RuntimeError`; the base of ranger's exception taxonomy. |
 | `ranger.RangerTimeout` | exception | Subclass of `RangerError`; a run exceeded its `timeout`. |
 | `ranger.RangerHarnessError` | exception | Subclass of `RangerError`; the harness CLI is missing, could not be spawned, exited with an unexpected failure, or (opencode stats mode; codex always) produced output whose event schema matched nothing (schema drift). `.capacity` is True when the failure signature is environment pressure (issue #60: SIGABRT `exit -6`, thread/resource-exhaustion stderr) — see [Errors](#errors). |
+| `ranger.RangerCapacityError` | exception | Subclass of `RangerError` (NOT of `RangerHarnessError`); the opt-in `capacity_check` policy (issue #63) measured the process's own cgroup v2 past the caller's threshold and refused the run BEFORE any spawn — a distinct pre-spawn failure that never counts as a model failure and is never retried. The message carries the measured numbers (current, max, percentage) plus a sizing suggestion — see [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing) and [Errors](#errors). |
 | `ranger.DEFAULT_MODEL` | str | Package-default model ID (opencode backend). |
 | `ranger.backends()` | function | Sorted names of all registered harness backends. |
 | `ranger.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
@@ -102,6 +103,7 @@ ranger.Ranger(
 | `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
 | `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is under review for 0.11.0** (issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
 | `child_limits` | `None` (per-call / `with_config`, no ctor param) | opt-in per-child resource rails (issue #62): a dict like `{"as_mb": 1024, "nproc": 64}` arms ONE harness child with its own rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...` argv wrapper, so a runaway dies at ITS limit instead of tripping the fleet's shared memcg. Keys (each kernel-honest): `as_mb` (RLIMIT_AS in MiB), `cpu_s` (RLIMIT_CPU in seconds — a spin becomes a loud SIGXCPU), `nproc` (RLIMIT_NPROC — Linux counts PER-USER), `nofile` (RLIMIT_NOFILE). Validated at the shared options seam (`ValueError` on non-dict/unknown key/non-positive-int, before any spawn). See [Per-child resource caps](#per-child-resource-caps). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`); keep a policy with `with_config(child_limits=...)` or assign the attribute |
+| `capacity_check` | `None` (per-call / `with_config`, no ctor param) | opt-in pre-spawn capacity sensing (issue #63): a dict like `{"memory_pct": 90.0, "pids_pct": 90.0}` makes ranger read the process's OWN cgroup v2 usage/limit (`memory.current`/`memory.max`, `pids.current`/`pids.max` — the entry located via `/proc/self/cgroup`, the v2 mount resolved from `/proc/mounts`, with the standard `/sys/fs/cgroup` as fallback: hybrid hosts mount v2 at `.../unified`) at the shared prep seam — BEFORE any spawn, on BOTH transports — and REFUSE the run with `RangerCapacityError` when usage already exceeds the threshold percentage of max, instead of launching doomed children to learn the ceiling. Values are percentages in (0, 100]; validated at the shared options seam (`ValueError` before any snapshot or spawn). Honest negatives are documented no-ops that PROCEED, never a fabricated verdict and never a failed run: cgroup v1 hosts, hidden/unreadable cgroup or proc files, and `"max"` = no limit (nothing to refuse against). The refusal is a distinct pre-spawn failure — NOT `RangerHarnessError.capacity` — and is never retried. See [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing). No ctor keyword (the parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`/`child_limits`); keep a policy with `with_config(capacity_check=...)` or assign the attribute |
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
@@ -275,6 +277,35 @@ semantics, stated exactly:
   Applies to harness child runs (sync and async twins); `gate()` and
   ranger's own git plumbing keep today's behavior.
 
+**Pre-spawn capacity sensing (issue #63: `capacity_check`).** The
+issue-#60 fleet learned its ceiling the expensive way: 19 runners
+launched into a memcg that could hold ~4, and every child had to die
+for the caller to find out. Capacity is machine-decidable BEFORE the
+spawn — `capacity_check={"memory_pct": 90.0, "pids_pct": 90.0}`
+(per-call or `with_config`) reads the process's OWN cgroup v2
+(`/proc/self/cgroup` locates the relative path, resolved under the
+v2 mount — `/proc/mounts` names it, so hybrid hosts with v2 at
+`.../unified` are found) and compares `memory.current` vs
+`memory.max`, `pids.current` vs `pids.max`, against the policy's
+threshold percentage. Past the threshold the run is REFUSED before
+any spawn with `RangerCapacityError`, whose message carries the
+MEASURED numbers (current, max, percentage) and the sizing rule —
+safe concurrency ≈ memcg limit ÷ per-runner RSS (the runnable
+companion is `examples/code-work/fleet_sizing.py`). Honest sensing
+negatives are documented NO-OPS that PROCEED — never a fabricated
+verdict, never a failed run: a cgroup v1 host, a missing or hidden
+`/proc/self/cgroup`, unreadable resource files, and `"max"` (no
+limit configured — there is nothing to refuse against). Refusal
+semantics (law 3): the error is deliberately NOT
+`RangerHarnessError.capacity` — that classifies POST-RUN crash
+signatures and paces retries — and the transport retry loops never
+catch it, so a wall the check can already measure is never re-spawned
+into. Off by default: zero cgroup reads, byte-identical runs. It
+completes the fleet-reliability chain: `lean_env` makes each child
+cheap (no inherited config fleet), `child_limits` caps the one
+runaway that slips through, and `capacity_check` refuses to launch
+into a box that is already measured full.
+
 ### Per-call overrides
 
 Every command method (`ask`, `summarize`, `read`, `write`, `do`, `edit`, `search`, `trace`, `test`, `lint`, `diagnose`, `critique`, `check`,
@@ -283,7 +314,7 @@ that single call only — **except `cwd`**, which is agent identity and is
 constructor/`with_config`-only. Unknown keywords raise `TypeError`
 immediately — typos fail loudly, never silently — and bad option
 values (`effort`, `evidence`, `skills_budget`, `run_log`, `lean_env`,
-`child_limits`, rail specs, `dry_run`) are refused just as early: the mutating
+`child_limits`, `capacity_check`, rail specs, `dry_run`) are refused just as early: the mutating
 commands and the loops
 (`do`/`write`/`edit`/`until`/`attempt`/`resolve`/`fix`) validate keys
 AND values before any git probe or auto-snapshot, so a doomed call
@@ -1544,6 +1575,15 @@ keep working:
   structured-output mode (opencode JSON mode, and codex, which always
   runs `--json`) — produced **no parseable output events** (schema
   drift; see below).
+- `RangerCapacityError` — PRE-SPAWN refusal (issue #63): the opt-in
+  `capacity_check` policy measured the process's own cgroup v2 past
+  the caller's threshold, so the run was refused before any child was
+  spawned. Deliberately NOT a `RangerHarnessError` and never
+  `.capacity=True` — post-run crash classification and retry pacing do
+  not apply to a run that never launched: the error never re-attempts
+  under `retries=`, and the message carries the measured numbers
+  (current, max, percentage) plus the sizing suggestion (see
+  [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing)).
 
 **Capacity-crash classification (issue #60).** `RangerHarnessError`
 gains a machine-checkable `capacity` attribute (class default `False` —
@@ -1597,6 +1637,7 @@ any later run.
 | harness process could not be spawned (permissions, ENOEXEC, ...) | `RangerHarnessError` with cause |
 | run exits non-zero (bad model, harness error) | `RangerHarnessError` with stderr |
 | run dies on SIGABRT (`exit -6`) or stderr says `Failed to start HTTP Client thread` / `EAGAIN` | `RangerHarnessError` with stderr, `capacity=True` — retries sleep the escalating backoff (2.0 → 8.0 → 30.0 s) |
+| `capacity_check` policy measures the own cgroup past its threshold (issue #63, measurable pre-spawn) | `RangerCapacityError` with the measured numbers — pre-spawn, never retried, never `.capacity` |
 | opencode stats run exits 0, output non-empty but no JSONL event shape matches (schema drift) | `RangerHarnessError` with the clipped raw stdout tail |
 | codex run exits 0, output non-empty but no event shape matches anywhere (no text, no thread id, no usage — schema drift) | `RangerHarnessError` with the clipped raw stdout tail |
 | run exceeds `timeout` | `RangerTimeout("… timed out …")` |
