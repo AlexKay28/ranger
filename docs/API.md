@@ -1176,7 +1176,10 @@ index, staged state and working tree are untouched. The commit is also
 recorded in the Python-side registry `agent.snapshot_log`
 (`{"tag", "sha", "tree", "time"}`). `tag=None` auto-names `snap-1`,
 `snap-2`, …; explicit tags must be unique, non-empty and shell-safe
-(letters/digits/`-_.`, else `ValueError`). Returns
+(letters/digits/`-_.`, else `ValueError`). A refused tag never consumes
+a sequence number — validation runs before the counter advances (law 5:
+a doomed call leaves no state behind), so the next auto tag continues
+exactly as if the refused call never happened. Returns
 `{"tag", "sha", "tree", "root"}`.
 
 - Honest refusal, law 5: cwd not a git repository (or git missing) →
