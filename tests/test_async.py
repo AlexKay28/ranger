@@ -750,23 +750,30 @@ class TestUntilAsyncTwin:
         surface as the SAME KeyboardInterrupt-with-partial-state note
         the sync loop raises (documented contract of the twins)."""
         agent = Ranger()
-        entered = asyncio.Event()
-        m = {"n": 0}
+        # loop-bound primitives live in `state` and are constructed
+        # INSIDE the running loop: Python 3.9 binds an asyncio.Event()
+        # to the current loop at CONSTRUCTION time (3.10+ defers to
+        # first use), so an outer-scope Event() explodes with
+        # "There is no current event loop" once any prior asyncio.run
+        # has nulled the thread's loop — construct them in scenario().
+        state = {"n": 0}
 
         async def _ask(prompt, **kw):         # step N on round N
-            m["n"] += 1
-            return f"step {m['n']}"
+            state["n"] += 1
+            return f"step {state['n']}"
 
         async def _do(goal, **ov):
-            if m["n"] > 1:                    # round 2 parks forever
-                entered.set()
-                await asyncio.Event().wait()
+            if state["n"] > 1:                # round 2 parks forever
+                state["entered"].set()
+                await state["never"].wait()
             return "did"
 
         async def scenario():
+            state["entered"] = asyncio.Event()
+            state["never"] = asyncio.Event()
             task = asyncio.ensure_future(agent.until_async(
                 "goal", max_iter=3, gate_cmd="x"))
-            await entered.wait()                # round 2's do() parked
+            await state["entered"].wait()    # round 2's do() parked
             task.cancel()
             await task
 
@@ -891,17 +898,21 @@ class TestResolveAsyncTwin:
 
     def test_cancelled_error_maps_to_sync_interrupt_payload(self):
         agent = Ranger()
-        entered = asyncio.Event()
+        # same 3.9 rule as the until twin test above: build the
+        # loop-bound Event INSIDE the running loop, never outside
+        state = {}
 
         async def _do(goal, **ov):
-            entered.set()
-            await asyncio.Event().wait()      # park round 1 forever
+            state["entered"].set()
+            await state["never"].wait()     # park round 1 forever
             return "did"
 
         async def scenario():
+            state["entered"] = asyncio.Event()
+            state["never"] = asyncio.Event()
             task = asyncio.ensure_future(agent.resolve_async(
                 "goal", max_iter=3, gate_cmd="x"))
-            await entered.wait()
+            await state["entered"].wait()
             task.cancel()
             await task
 
