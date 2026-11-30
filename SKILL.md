@@ -235,7 +235,11 @@ two false-greens caught). Follow them when a ranger loop does real work.
   `lean_env=True` (per-call / `with_config`) — the curated child env
   that drops every inherited OPENCODE_*/MCP/plugin var by default;
   size the fleet ≈ memcg limit ÷ per-runner
-  RSS. Recipe in docs/API.md "Child process environment".
+  RSS, and cap each child with `child_limits={"as_mb": ..., "nproc": ...}`
+  (per-call / `with_config`) so one runaway dies at ITS limit instead
+  of tripping the shared memcg.
+  Recipe in docs/API.md "Child process environment" and
+  "Per-child resource caps".
 - **Budget `retries` for blips, not config.** Auth/token failures are
   transport-class too: `retries` will re-attempt a permanently failing
   model and burn tokens. Fix expired credentials; don't retry them.
@@ -265,7 +269,8 @@ every child inherits the FULL environment, so an MCP/plugin fleet boots once
 per runner and ~10·N processes die together at the memcg limit
 (`exit -6` / `Failed to start HTTP Client thread: EAGAIN`). Lean-children
 recipe (`env={"OPENCODE_CONFIG": "<minimal config>"}`, `lean_env=True` for the
-curated wholesale variant, env_deny, sizing by
+curated wholesale variant, env_deny, per-child `child_limits` rlimits,
+sizing by
 memcg limit ÷ per-runner RSS) and the retry backoff: "Child process
 environment" and "Errors" in docs/API.md, "Concurrent fleets" in README.
 

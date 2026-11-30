@@ -52,7 +52,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `ranger/_loops.py` | `LoopsMixin`: gate evidence and verdicts, `until`/`attempt`/`resolve`/`fix` (plus their `until_async`/`resolve_async` twins over the same bounded skeleton) — bounded, mechanical, never a sympathy pass |
 | `ranger/_multi.py` | `MultiMixin`: `verify_claims`, `review`, `challenge`, `second_opinion`, `refine_with` — frozen reply contracts, adversarial by construction |
 | `ranger/_commands.py` | `CommandsMixin`: the dialogue/fact commands, async twins, `par_map` — thin frozen prompts over the transport engine |
-| `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, the child-env contract (`_child_env`: issue-#60 session-identity strip, issue-#61 lean curated mode), sync+async spawn/kill/complete pipelines with capacity-crash classification + escalating retry backoff, the costs ledger |
+| `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, the child-env contract (`_child_env`: issue-#60 session-identity strip, issue-#61 lean curated mode), per-child prlimit caps (issue-#62 `child_limits`), sync+async spawn/kill/complete pipelines with capacity-crash classification + escalating retry backoff, the costs ledger |
 | `tests/test_ranger.py` | Contract tests: argv shapes, prompt contracts, error paths, backend flag maps |
 | `tests/test_logic.py` | Correctness layer: truth tables — verdict grammar, model precedence, recall budget arithmetic, interaction flow outcomes |
 | `tests/test_docs.py` | Doc-drift gates — CI fails if code grows without docs or examples |
@@ -117,7 +117,8 @@ ranger/
 │   ├── _backends.py            5 CLI adapters + register_backend() (labeled seam)
 │   ├── _engine.py              transport engine: validate → compose → spawn → complete
 │   │                            (issue #60: session-var strip, capacity backoff;
- │   │                             issue #61: lean_env curated child env)
+│   │                             issue #61: lean_env curated child env;
+│   │                             issue #62: child_limits per-child prlimit caps)
 │   ├── _runlog.py              opt-in run_log audit trail: one JSONL record per completed run
 │   ├── _commands.py            23 command wrappers, async twins, par_map, with_config
 │   ├── _loops.py               until/attempt/resolve/fix (+ _async twins) on one bounded skeleton
@@ -129,7 +130,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      16 files, 624 tests — fully mocked, ~3.5 s
+├── tests/                      16 files, 637 tests — fully mocked, ~3.5 s
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -137,7 +138,7 @@ ranger/
 
 ## Quality posture
 
-- 624 tests <!-- tests:624 -->, well under the enforced 60-second suite
+- 637 tests <!-- tests:637 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

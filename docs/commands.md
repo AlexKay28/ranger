@@ -29,10 +29,12 @@ Immutable-configured copy of the agent — keep a fast one and a smart one side
 by side. Accepts any of `model`, `timeout`, `auto`, `session`, `agent`,
 `mode`, `title`, `thinking`, `pretty`, `memory`, `memory_budget`, `skills`,
 `effort`, `stats`, `backend`, `retries`, `env`, `allow`, `deny`, `dry_run`,
-`skills_budget`, `evidence`, `env_deny`, `run_log`, `lean_env` — every
+`skills_budget`, `evidence`, `env_deny`, `run_log`, `lean_env`,
+`child_limits` — every
 per-call run option — plus `cwd` (agent identity). Unknown keys raise
 `TypeError`; the policy-only set `skills_budget`/`evidence`/`env_deny`/
-`run_log`/`lean_env` has no constructor keyword, so `with_config` is its
+`run_log`/`lean_env`/`child_limits` has no constructor keyword, so
+`with_config` is its
 only policy path
 (`run_log=<jsonl path>` turns on the append-only audit trail: one honest
 record per completed run and gate — see the Run audit log section of
@@ -61,6 +63,10 @@ docs/API.md.
 Audit trail: `run_log="session.jsonl"` (per-call or
 `with_config(run_log=...)`) appends one honest JSONL record per
 completed run and gate — prompt digested, never the text.
+Per-child resource rails: `child_limits={"as_mb": 1024, "nproc": 64}`
+(per-call or `with_config(child_limits=...)`) arms one harness child
+with its own rlimits — see the Per-child resource caps section of
+docs/API.md.
 Targeted edits are checked before any subprocess spawns; `do()` probes
 git-verifiability up front, snapshots the pre-run `git status`, and
 audits only the DELTA of that snapshot (paths new to it, or whose XY

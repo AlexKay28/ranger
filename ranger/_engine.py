@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -16,7 +17,8 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     SECONDS_PER_MIN, RUN_NOTE_CLIP,
                     SESSION_ENV_STRIP, SIGABRT_RC,
                     CAPACITY_STDERR_MARKERS, CAPACITY_BACKOFF_S,
-                    _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES)
+                    _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES,
+                    _CHILD_LIMITS_SPECS, PRLIMIT_BIN, CAP_LIMIT_RCS)
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
@@ -95,8 +97,8 @@ def _lean_child_env(cwd, overlay, deny, strip) -> dict:
     return child
 
 
-def _run_failed(backend: str, returncode: int,
-                 stderr: str) -> RangerHarnessError:
+def _run_failed(backend: str, returncode: int, stderr: str,
+                capped: bool = False) -> RangerHarnessError:
     """Build the run-failed RangerHarnessError, classifying capacity.
 
     The ONE factory both transports raise through (law 5: shape at the
@@ -110,6 +112,16 @@ def _run_failed(backend: str, returncode: int,
     instead of slamming the same wall. Ordinary stderr is never
     classified: a bad model id that happens to print those letters in
     a sentence is not a capacity signature.
+
+    ``capped`` (issue #62): True only when an explicit child_limits
+    policy armed THIS run's per-child rlimits. Under a cap, the
+    cap's own kill signatures — SIGKILL (-9) and SIGXCPU (-24, the
+    RLIMIT_CPU soft-limit kill) — classify capacity too, so a child
+    that died at ITS limit paces like the memcg crash it replaced
+    and never launders as a model failure. Without a cap policy the
+    two returncodes keep today's unclassified shape: -9 is more
+    often a kernel OOM-kill or an operator kill than the child's
+    own limit.
     """
     exc = RangerHarnessError(
         f"{backend} run failed (exit {returncode}):\n{stderr.strip()}"
@@ -117,6 +129,8 @@ def _run_failed(backend: str, returncode: int,
     lowered = stderr.lower()
     if returncode == SIGABRT_RC or any(
             marker in lowered for marker in CAPACITY_STDERR_MARKERS):
+        exc.capacity = True
+    elif capped and returncode in CAP_LIMIT_RCS:
         exc.capacity = True
     return exc
 
@@ -166,6 +180,66 @@ async def _capacity_pause_async(exc: BaseException, attempt: int) -> None:
         _LOG.info("capacity backoff %.0fs before retry attempt %d",
                   pause, attempt)
         await asyncio.sleep(pause)
+
+
+def _child_limits_argv(limits: dict) -> "list[str]":
+    """The prlimit(1) argv prefix arming one child's rlimits (issue #62).
+
+    Mechanism choice, defended ONCE here: a tiny EXEC WRAPPER — the
+    resolved argv is prefixed `prlimit --as=... --cpu=... <cmd>` — NOT
+    ``preexec_fn`` with ``resource.setrlimit``. The direct path is
+    documented thread-unsafe (a ``preexec_fn`` callback can deadlock
+    when the spawning Python process has other threads, and the asyncio
+    transport runs inside an event-loop thread with the very threads
+    preexec warns about), so it cannot honestly serve BOTH transports.
+    The wrapper serves both with one shape: prep builds the prefix once
+    (law 5 — sync and async spawn the SAME argv, byte-identical by
+    construction), prlimit execs the real CLI after setting soft AND
+    hard rlimits, and the limits apply to the direct child and are
+    inherited by every exec'd descendant.
+
+    Honest kernel semantics (also pinned in docs/API.md):
+    - a child exceeding RLIMIT_AS typically dies on a failed
+      allocation (JS aborts → SIGABRT rc -6, already capacity since
+      issue #60) or is killed (SIGKILL rc -9);
+    - RLIMIT_CPU kills with SIGXCPU (rc -24) at the soft limit;
+    - RLIMIT_NPROC on Linux is PER-USER: the cap counts processes of
+      the child's real uid, so a cap may refuse the child's OWN fork
+      attempts while other-user processes are unaffected — and a
+      whole fleet under one uid SHARES the count;
+    - RLIMIT_NOFILE surfaces as EMFILE errors, not a signal.
+
+    Pure: ``limits`` already validated (positive ints, known keys)
+    at the options seam; the argv is deterministic (alphabetical key
+    order, kernel units via ``_CHILD_LIMITS_SPECS``).
+    """
+    argv = [PRLIMIT_BIN]
+    for key in sorted(limits):
+        flag, scale = _CHILD_LIMITS_SPECS[key]
+        argv.append(f"{flag}{limits[key] * scale}")
+    return argv
+
+
+def _capped_argv(limits: "dict | None", cmd: list) -> list:
+    """Linear argv under a child_limits policy (issue #62), or cmd.
+
+    The ONE cap-application seam both transports inherit (they spawn
+    prep["cmd"], so one helper equips both): no policy → the argv
+    UNCHANGED, byte-identical today; a policy → the prlimit wrapper
+    must exist (`shutil.which`), else the run refuses HERE with an
+    honest RangerError before any spawn — per the contract, never at
+    child-run time (law 5: validation at the seam, and a plain
+    RangerError never re-attempts through the retry loop).
+    """
+    if not limits:
+        return cmd
+    if shutil.which(PRLIMIT_BIN) is None:
+        raise RangerError(
+            f"{PRLIMIT_BIN}(1) not found on PATH — child_limits needs the "
+            "util-linux prlimit wrapper (install util-linux or drop the "
+            "policy)"
+        )
+    return _child_limits_argv(limits) + cmd
 
 
 from ._backends import _BACKEND_CLASSES  # noqa: E402 (runs reference it)
@@ -428,6 +502,49 @@ class EngineMixin:
                 f"lean_env must be a bool, got {lean_env!r}")
 
     @staticmethod
+    def _validate_child_limits(child_limits) -> None:
+        """child_limits: None (off) or a dict of {name: positive int}.
+
+        The issue-#62 per-child resource rails. Same seam discipline as
+        `_validate_lean_env` (the established policy pattern): the
+        value validates at the shared options seam, so per-call,
+        with_config policy and the class default all flow through ONE
+        check — a malformed policy refuses BEFORE any snapshot or
+        spawn, NEVER at child-run time. Known names are pinned in
+        ``_CHILD_LIMITS_SPECS`` (as_mb / cpu_s / nproc / nofile — each
+        defensible in one clause, see its comment); a non-dict, an
+        empty dict, an unknown key or a non-positive-int value is
+        refused with the offending piece quoted.
+        """
+        if child_limits is None:
+            return
+        if not isinstance(child_limits, dict):
+            raise ValueError(
+                f"child_limits must be a dict of {{name: limit}}, got a "
+                f"bare {type(child_limits).__name__} — wrap it: "
+                f"child_limits={{'as_mb': 1024}}"
+            )
+        if not child_limits:
+            raise ValueError(
+                "child_limits must not be empty — an empty policy is a "
+                "typo, not 'off' (pass None or drop the key for off)"
+            )
+        known = set(_CHILD_LIMITS_SPECS)
+        unknown = set(child_limits) - known
+        if unknown:
+            raise ValueError(
+                f"child_limits: unknown key(s) {sorted(unknown)} — known: "
+                f"{sorted(known)}"
+            )
+        for key, value in child_limits.items():
+            if (not isinstance(value, int) or isinstance(value, bool)
+                    or value < 1):
+                raise ValueError(
+                    f"child_limits[{key!r}] must be a positive int, "
+                    f"got {value!r}"
+                )
+
+    @staticmethod
     def _validate_run_log(run_log) -> None:
         """run_log: None (off) or a non-empty JSONL path (str | Path).
 
@@ -484,6 +601,9 @@ class EngineMixin:
         # lean_env validation rides the same seam (issue #61) — a bad
         # value refuses before any snapshot or spawn, like the rest
         self._validate_lean_env(opts.get("lean_env"))
+        # the child_limits rails validate here too (issue #62): a
+        # malformed policy refuses before any snapshot or spawn
+        self._validate_child_limits(opts.get("child_limits"))
         # the env_deny rail validates here too, so even a mutating
         # command refuses a malformed spec before any snapshot
         _normalize_env_names("env_deny", opts.get("env_deny"))
@@ -662,6 +782,10 @@ class EngineMixin:
         full_prompt = self._compose_prompt(
             prompt, o, label, use_memory, prose_grants, effort)
         cmd, full_prompt = adapter.build_cmd(o, full_prompt, skill_files)
+        # per-child resource caps (issue #62): resolved HERE, at the one
+        # shared prep seam — both transports then spawn the same
+        # prefixed argv (law 1)
+        cmd = _capped_argv(o.get("child_limits"), cmd)
         return {
             "label": label,
             "adapter": adapter,
@@ -845,7 +969,8 @@ class EngineMixin:
                 if proc.returncode != 0:
                     _finish("✗", "red", _clip(proc.stderr, UI_NOTE_CLIP) or f"exit {proc.returncode}")
                     raise _run_failed(prep["backend"], proc.returncode,
-                                      proc.stderr)
+                                      proc.stderr,
+                                      capped=bool(o.get("child_limits")))
                 # issue #32: a structured parser that recognized NOTHING
                 # from non-empty output is honest-refused inside the
                 # retry loop — silent schema drift retries like any
@@ -941,7 +1066,8 @@ class EngineMixin:
                 stderr = stderr_b.decode("utf-8", errors="replace")
                 if proc.returncode != 0:
                     raise _run_failed(prep["backend"], proc.returncode,
-                                      stderr)
+                                      stderr,
+                                      capped=bool(o.get("child_limits")))
                 # issue #32 twin of the sync seam: refuse silent schema
                 # drift inside the retry loop, exactly like _sync_transport
                 prep["adapter"].check_output_schema(stdout, prep["use_stats"])
