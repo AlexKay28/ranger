@@ -202,7 +202,7 @@ flowchart LR
 | `_backends.py` | 618 | 5 CLI adapters over the `_Backend` contract + registry + drift guard | clean seam; adapters differ only in argv/parse |
 | `_contracts.py` | 248 | frozen prompt texts, verdict grammars, effort/purity tables | the de-facto spec; excellent isolation |
 | `_loops.py` | 641 | until/attempt/resolve/fix over one bounded-run skeleton; mechanical `_verdict` | the cc-11 twins were unified (issue #14) |
-| `_multi.py` | 462 | verify_claims/review/challenge/second_opinion/refine_with | grammar-driven; round body extracted (issue #15); 0.9.1 stamped `evidence=None` so policy can never flip a verdict |
+| `_multi.py` | 487 | verify_claims/review/challenge/second_opinion/refine_with | grammar-driven; round body extracted (issue #15); 0.9.1 stamped `evidence=None` so policy can never flip a verdict; #50 stamped the vacuous challenge `no_attacks: True`, never `survived: True` |
 | `_safety.py` | 112 | rails resolution, path predicates, baseline-delta post-check | clean |
 | `_snapshots.py` | 344 | snapshot/rollback/commit over git plumbing, root-scoped | clean |
 | `_debate.py` | 93 | debate() + judge digest | clean |

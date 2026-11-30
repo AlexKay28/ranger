@@ -493,7 +493,13 @@ The two-agent `until`: do → review → fix → repeat, until the critic approv
 or the budget runs out.
 
 ### `challenge(other, claim=None, rounds=2) -> dict` *(method on the CHALLENGER)*
-Adversarial attack on another agent's claim or last answer.
+Adversarial attack on another agent's claim or last answer. `survived`
+is honest (law 3): `True` only after at least one landed attack, all
+withdrawn; `False` on any SUSTAINED ruling or CONCEDED defense; `None`
+when no verdict exists — interrupted, or no attack ever ran (`rounds=0`
+returns `{"survived": None, "rounds": [], "no_attacks": True}` — "never
+attacked" never masquerades as "survived", the same discipline as
+`until()`'s ALREADY_GREEN).
 
 ### `debate(agent_a, agent_b, topic, rounds=2, judge=None) -> dict` *(module-level)*
 Symmetric exchange, optionally refereed by a third agent.
