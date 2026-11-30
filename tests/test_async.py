@@ -112,6 +112,19 @@ class TestSharedSeam:
         child_env = calls[0]["kwargs"]["env"]
         assert "RANGER_TEST_SECRET" not in child_env
 
+    def test_session_identity_strip_reaches_the_async_child_too(self):
+        """issue #60 async twin: the orchestrator's own session id never
+        reaches the spawned child — same _child_env seam, and an
+        explicit env= overlay cannot smuggle it back."""
+        agent = Ranger(cwd=".")
+        with mock.patch.dict(os.environ,
+                             {"OPENCODE_SESSION_ID": "orchestrator-sess"}):
+            factory, calls = make_exec_factory()
+            with mock.patch(SPAWN, side_effect=factory):
+                run(agent.ask_async("hi", env={"OPENCODE_SESSION_ID": "_x"}))
+        child_env = calls[0]["kwargs"]["env"]
+        assert "OPENCODE_SESSION_ID" not in child_env
+
     def test_ask_do_search_argv_identical(self, tmp_path):
         sync_agent = Ranger(model="anthropic/claude-sonnet-4-5", cwd=".",
                             timeout=30, retries=0, memory=False)
@@ -261,6 +274,59 @@ class TestRunAsyncBehavior:
 
         with mock.patch(SPAWN, side_effect=flaky_then_good):
             assert run(agent.ask_async("hi")) == "done"
+
+    def test_capacity_crash_is_classified_and_paced_async(self):
+        """issue #60 async twin: a SIGABRT child (exit -6) raises a
+        capacity-flagged RangerHarnessError and the retry loop sleeps
+        the SAME fixed escalating schedule as the sync transport
+        (2.0 / 8.0 / 30.0 s). Mocked sleep only — no wall-clock."""
+        agent = Ranger(model="m", cwd=".", retries=2)
+        sleeps = []
+        calls = []
+
+        async def record_sleep(s):
+            sleeps.append(s)
+
+        async def die_die_good(*cmd, **kw):
+            calls.append(1)
+            crashing = len(calls) <= 2
+            return FakeProc(stdout=b"" if crashing else b"done",
+                            returncode=-6 if crashing else 0)
+
+        with mock.patch(SPAWN, side_effect=die_die_good), \
+                mock.patch("asyncio.sleep", side_effect=record_sleep):
+            assert run(agent.ask_async("hi")) == "done"
+        assert sleeps == [2.0, 8.0]
+
+    def test_capacity_stderr_signature_classified_async(self):
+        agent = Ranger(model="m", cwd=".")
+
+        async def thread_died(*cmd, **kw):
+            return FakeProc(
+                stderr=b"Failed to start HTTP Client thread: EAGAIN",
+                returncode=1)
+
+        with mock.patch(SPAWN, side_effect=thread_died):
+            with pytest.raises(RangerHarnessError) as info:
+                run(agent.ask_async("hi"))
+        assert info.value.capacity is True
+
+    def test_ordinary_failure_not_classified_and_respawns_instantly(self):
+        agent = Ranger(model="m", cwd=".", retries=1)
+        sleeps = []
+
+        async def record_sleep(s):
+            sleeps.append(s)
+
+        factory, _ = make_exec_factory(stderr=b"boom", returncode=3)
+
+        with mock.patch("asyncio.sleep", side_effect=record_sleep):
+            with pytest.raises(RangerHarnessError) as info:
+                with mock.patch(SPAWN, side_effect=factory):
+                    run(agent.ask_async("hi"))
+        # today's behavior preserved: no backoff, no classification
+        assert sleeps == []
+        assert info.value.capacity is False
 
     def test_schema_drift_is_refused_and_retried_async(self):
         """Issue #32 async twin: non-empty-but-unrecognized JSONL raises

@@ -13,7 +13,9 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     _RUN_KEYS, _normalize_env_names, RangerError,
                     RangerTimeout, RangerHarnessError, UI_NOTE_CLIP,
                     UI_RETRY_CLIP, RECALL_MSG_OVERHEAD, KILL_WAIT_S,
-                    SECONDS_PER_MIN, RUN_NOTE_CLIP)
+                    SECONDS_PER_MIN, RUN_NOTE_CLIP,
+                    SESSION_ENV_STRIP, SIGABRT_RC,
+                    CAPACITY_STDERR_MARKERS, CAPACITY_BACKOFF_S)
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
@@ -28,6 +30,84 @@ def _warn_default_model():
     """Mock seam forwarder: the patchable guard lives on the package."""
     import ranger
     ranger._warn_default_model()
+
+
+def _session_vars_to_strip() -> "list[str]":
+    """Harness-identity names the parent env actually carries (#60)."""
+    return [var for var in SESSION_ENV_STRIP if var in os.environ]
+
+
+def _run_failed(backend: str, returncode: int,
+                 stderr: str) -> RangerHarnessError:
+    """Build the run-failed RangerHarnessError, classifying capacity.
+
+    The ONE factory both transports raise through (law 5: shape at the
+    shared seam, never a fork). Message unchanged: "<backend> run
+    failed (exit N):" plus the stripped stderr. Classification is a
+    machine-checkable attribute, not a subclass: ``capacity=True``
+    marks ENVIRONMENT pressure — a SIGABRT returncode (-6, the
+    Bun/JSC failed-allocation abort) or a stderr that names thread or
+    resource exhaustion (case-insensitive: "Failed to start HTTP
+    Client thread", "EAGAIN") — so the retry loop can pace respawns
+    instead of slamming the same wall. Ordinary stderr is never
+    classified: a bad model id that happens to print those letters in
+    a sentence is not a capacity signature.
+    """
+    exc = RangerHarnessError(
+        f"{backend} run failed (exit {returncode}):\n{stderr.strip()}"
+    )
+    lowered = stderr.lower()
+    if returncode == SIGABRT_RC or any(
+            marker in lowered for marker in CAPACITY_STDERR_MARKERS):
+        exc.capacity = True
+    return exc
+
+
+def _backoff_s(exc: BaseException, attempt: int) -> float:
+    """Seconds to sleep before respawn attempt N (1-based) — pure.
+
+    Capacity-classified failures (``exc.capacity``, issue #60) pace
+    their retries on the escalating schedule ``CAPACITY_BACKOFF_S``,
+    verbatim: retry 1 waits 2.0s, retry 2 waits 8.0s, retry 3 and
+    every later one wait 30.0s — memcg pressure takes tens of seconds
+    to drain, so the schedule escalates into the magnitude the
+    issue-#60 fleet deployed in the field. EVERY other transport
+    failure keeps today's instant respawn — backoff applies to the
+    capacity signature only, and there is deliberately no
+    ``backoff=`` option: the schedule is fixed, documented behavior
+    (no signature change). Law 3: backoff PACES retries, it never
+    swallows exhaustion; the final failure after retries is the same
+    honest error either way.
+    """
+    if not getattr(exc, "capacity", False):
+        return 0.0
+    return CAPACITY_BACKOFF_S[min(attempt - 1, len(CAPACITY_BACKOFF_S) - 1)]
+
+
+def _capacity_pause(exc: BaseException, attempt: int) -> None:
+    """Sleep the capacity backoff before a SYNC respawn (or nothing).
+
+    The transport retry loops call this unconditionally: a
+    non-capacity failure backs off 0.0s — today's instant respawn.
+    """
+    pause = _backoff_s(exc, attempt)
+    if pause:
+        _LOG.info("capacity backoff %.0fs before retry attempt %d",
+                  pause, attempt)
+        time.sleep(pause)
+
+
+async def _capacity_pause_async(exc: BaseException, attempt: int) -> None:
+    """Await the same fixed backoff schedule on the ASYNC twin.
+
+    One seam, one schedule (law 1): the async transport paces exactly
+    like the sync one — a separate helper only because the sleep is.
+    """
+    pause = _backoff_s(exc, attempt)
+    if pause:
+        _LOG.info("capacity backoff %.0fs before retry attempt %d",
+                  pause, attempt)
+        await asyncio.sleep(pause)
 
 
 from ._backends import _BACKEND_CLASSES  # noqa: E402 (runs reference it)
@@ -81,35 +161,44 @@ def _popen_run(cmd, cwd, env, timeout):
 class EngineMixin:
     """Mixin — composed into ranger.Ranger (no bases)."""
 
-    def _child_env(self, env: dict | None = None,
-                   deny: "list[str] | None" = None) -> dict | None:
+    def _child_env(self, env: "dict | None" = None,
+                   deny: "list[str] | None" = None) -> "dict | None":
         """Environment for child CLI processes.
 
         Full inherited ``os.environ`` (including secrets) extended with
         ``PWD=agent.cwd`` and the ``env`` overlay(s). A per-call ``env``
         merges OVER the per-instance ``env`` (same-key wins, unrelated
-        keys survive) — it extends, never replaces. ``None`` overlays
-        mean inherit everything untouched.
+        keys survive) — it extends, never replaces.
+
+        SESSION-IDENTITY STRIP (issue #60, default ON): the harness's
+        own session identity vars (``SESSION_ENV_STRIP`` — currently
+        just ``OPENCODE_SESSION_ID``) are ALWAYS removed, exactly like
+        the env_deny rail — AFTER the overlay, so an explicit
+        ``env={"OPENCODE_SESSION_ID": ...}`` cannot smuggle the
+        orchestrator's session into the child, and with NO opt-out
+        (the supported forwarding channel is the explicit `session=`
+        run option). The ONLY deviation from byte-identical ``None``
+        inheritance; everything else passes through untouched.
 
         ``deny`` (the env_deny rail) REMOVES the named variables AFTER
-        the overlay, so an explicit ``env={...}`` cannot smuggle a
-        denied name into the child — a rail an overlay can bypass is
-        not a rail. ``None`` (default) keeps the byte-identical
-        inheritance of today.
+        the overlay — a rail an overlay can bypass is not a rail.
+        Rationale and fleet recipes: "Child process environment" in
+        docs/API.md.
         """
         overlay: dict = dict(self.env) if self.env else {}
         if env:
             overlay.update(env)
-        if self.cwd is None and not overlay and not deny:
+        strip = _session_vars_to_strip()
+        if self.cwd is None and not (overlay or deny or strip):
             return None
         child = dict(os.environ)
         if self.cwd is not None:
             child["PWD"] = self.cwd
-        if overlay:
-            child.update(overlay)
-        if deny:
-            for var in deny:
-                child.pop(var, None)
+        child.update(overlay)          # extends, never replaces
+        # BOTH rails apply AFTER the overlay: the default session-identity
+        # strip composes with env_deny, and neither can be smuggled past
+        for var in strip + list(deny or ()):
+            child.pop(var, None)
         return child
 
     @property
@@ -655,7 +744,10 @@ class EngineMixin:
 
         Returns the successful CompletedProcess (exited 0). Retry
         policy: transport-class failures only — prompt-contract
-        failures (plain RangerError) never re-attempt.
+        failures (plain RangerError) never re-attempt. Capacity-class
+        crashes (issue #60: ``exc.capacity`` — SIGABRT / thread or
+        resource exhaustion) sleep the fixed escalating backoff
+        before each respawn; every other failure respawns instantly.
         """
         retries = prep["retries"]
         attempt = 0
@@ -664,9 +756,8 @@ class EngineMixin:
                 proc = self._spawn_sync(cmd, o, prep, _finish)
                 if proc.returncode != 0:
                     _finish("✗", "red", _clip(proc.stderr, UI_NOTE_CLIP) or f"exit {proc.returncode}")
-                    raise RangerHarnessError(
-                        f"{prep['backend']} run failed (exit {proc.returncode}):\n{proc.stderr.strip()}"
-                    )
+                    raise _run_failed(prep["backend"], proc.returncode,
+                                      proc.stderr)
                 # issue #32: a structured parser that recognized NOTHING
                 # from non-empty output is honest-refused inside the
                 # retry loop — silent schema drift retries like any
@@ -678,6 +769,11 @@ class EngineMixin:
                 if attempt < retries:
                     attempt += 1
                     _finish("↻", "yellow", f"retry {attempt}/{retries}: {_clip(str(exc), UI_RETRY_CLIP)}")
+                    # capacity-classified crashes (issue #60) pace the
+                    # respawn: escalating backoff before re-hitting a
+                    # memory/pids-limited wall; every other failure
+                    # keeps today's instant respawn
+                    _capacity_pause(exc, attempt)
                     continue
                 raise
 
@@ -743,7 +839,9 @@ class EngineMixin:
 
         Returns decoded (stdout, stderr) of the successful run (exit
         0). Retry policy mirrors `_sync_transport`: transport-class
-        failures only — plain RangerError never re-attempts.
+        failures only — plain RangerError never re-attempts, and
+        capacity-class crashes (issue #60: ``exc.capacity``) sleep the
+        same fixed escalating backoff before each respawn.
         """
         retries = prep["retries"]
         attempt = 0
@@ -754,9 +852,8 @@ class EngineMixin:
                 stdout = stdout_b.decode("utf-8", errors="replace")
                 stderr = stderr_b.decode("utf-8", errors="replace")
                 if proc.returncode != 0:
-                    raise RangerHarnessError(
-                        f"{prep['backend']} run failed (exit {proc.returncode}):\n{stderr.strip()}"
-                    )
+                    raise _run_failed(prep["backend"], proc.returncode,
+                                      stderr)
                 # issue #32 twin of the sync seam: refuse silent schema
                 # drift inside the retry loop, exactly like _sync_transport
                 prep["adapter"].check_output_schema(stdout, prep["use_stats"])
@@ -766,6 +863,10 @@ class EngineMixin:
                     attempt += 1
                     _LOG.info("run_async retry %d/%d · %s",
                               attempt, retries, _clip(str(exc), UI_RETRY_CLIP))
+                    # capacity-classified crashes (issue #60) pace the
+                    # respawn with the same escalating schedule as the
+                    # sync twin — one seam, one schedule
+                    await _capacity_pause_async(exc, attempt)
                     continue
                 raise
 

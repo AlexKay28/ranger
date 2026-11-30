@@ -161,6 +161,34 @@ creating one). `edit()` verifies its target's bytes actually changed
 (SHA-256 content digest), so a touch-only or identical rewrite is refused.
 Pair rails with `snapshots=True`/`rollback()` to make violations recoverable.
 
+## Concurrent fleets (cgroup-limited hosts)
+
+Every harness child inherits your FULL environment. If your orchestrator's
+config boots an MCP-server + plugin fleet, so does every child — a fleet of
+N Rangers costs ~10·N processes inside one bounded memory cgroup. The trap:
+runners start dying with `exit -6` (SIGABRT — a Bun/JSC failed-allocation
+abort after the memcg limit) or `Failed to start HTTP Client thread: EAGAIN`
+(pids/threads limit). ranger classifies exactly those signatures as
+capacity pressure (`RangerHarnessError.capacity`) and paces retries with a
+fixed escalating backoff (2.0 → 8.0 → 30.0 s) — but the real fix is the
+lean-child recipe:
+
+```python
+LEAN = str(Path("configs/lean-opencode.json").resolve())  # no mcp/plugin entries
+
+runners = [ranger.Ranger(cwd=f"repo-{i}",
+                         env={"OPENCODE_CONFIG": LEAN},   # one Bun process each
+                         env_deny=["AWS_SECRET_ACCESS_KEY"],  # secrets stay out
+                         retries=3)
+           for i in range(n)]
+```
+
+`OPENCODE_SESSION_ID` (the orchestrator's own session identity) is ALWAYS
+stripped from children — a child must never bind back to your session. Size
+by budget, not hope: safe concurrency ≈ memcg limit ÷ measured per-runner RSS
+(on the field fleet this was the difference between ~4 and 19+ runners).
+Details: "Child process environment" in docs/API.md.
+
 ## Model discovery & configuration
 
 ```python

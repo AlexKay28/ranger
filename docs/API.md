@@ -41,7 +41,7 @@ pointed the agent.
 | `ranger.Ranger` | class | The agent class (below). |
 | `ranger.RangerError` | exception | Subclass of `RuntimeError`; the base of ranger's exception taxonomy. |
 | `ranger.RangerTimeout` | exception | Subclass of `RangerError`; a run exceeded its `timeout`. |
-| `ranger.RangerHarnessError` | exception | Subclass of `RangerError`; the harness CLI is missing, could not be spawned, exited with an unexpected failure, or (opencode stats mode; codex always) produced output whose event schema matched nothing (schema drift). |
+| `ranger.RangerHarnessError` | exception | Subclass of `RangerError`; the harness CLI is missing, could not be spawned, exited with an unexpected failure, or (opencode stats mode; codex always) produced output whose event schema matched nothing (schema drift). `.capacity` is True when the failure signature is environment pressure (issue #60: SIGABRT `exit -6`, thread/resource-exhaustion stderr) — see [Errors](#errors). |
 | `ranger.DEFAULT_MODEL` | str | Package-default model ID (opencode backend). |
 | `ranger.backends()` | function | Sorted names of all registered harness backends. |
 | `ranger.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
@@ -103,8 +103,8 @@ ranger.Ranger(
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
-| `retries` | `0` | re-attempts a failed run, transport failures only (`RangerTimeout`, `RangerHarnessError`); prompt-contract failures (`RangerError`) never retry |
-| `env` | `None` (inherit all) | dict merged over the child's inherited environment — see [Child process environment](#child-process-environment) |
+| `retries` | `0` | re-attempts a failed run, transport failures only (`RangerTimeout`, `RangerHarnessError`); capacity-class crashes (`RangerHarnessError.capacity`, issue #60) sleep a fixed escalating backoff (2.0 → 8.0 → 30.0 s) before each respawn, every other failure respawns instantly; prompt-contract failures (`RangerError`) never retry |
+| `env` | `None` (inherit all except the always-stripped session-identity vars, issue #60) | dict merged over the child's inherited environment — see [Child process environment](#child-process-environment) |
 | `snapshots` | `False` | opt in to best-effort git snapshots before mutating commands (`do`/`edit`/`write`), making rounds recoverable via `rollback()` — see [Snapshots & rollback](#snapshots--rollback) |
 | `allow` | `None` (no restriction) | safety rail: path globs the agent MAY touch; non-empty restricts — see [Safety rails](#safety-rails) |
 | `deny` | `None` (no restriction) | safety rail: path globs the agent may NEVER touch; checked FIRST — deny always wins |
@@ -115,29 +115,49 @@ Every harness child process (the `ask`/`do`/`edit`/`write`/`read`/`search`/`summ
 CLI runs, and the `gate()` shell command) sees exactly this environment:
 
 1. **The full inherited `os.environ` of your Python process** — nothing is
-   filtered, so every variable you have (including secrets such as API tokens)
-   is visible to the child.
+   filtered (except the session-identity strip below), so every
+   variable you have (including secrets such as API tokens) is
+   visible to the child.
 2. **`PWD=agent.cwd`** — when `cwd` was provided, ranger overlays `PWD` so the
    harness cwd fix works reliably (see the `cwd` row above).
 3. **The `env=` overlay, if any** — the per-instance `env` dict (or a per-call
    `env=` override) is merged **on top** of the inherited environment: it
    extends, it never replaces. Existing keys with the same name are
    overwritten by the overlay; everything else passes through untouched.
-4. **The `env_deny=` rail, if any** — a list of environment *names* that is
-   REMOVED from the final child environment. Stripping happens **after**
+4. **The DEFAULT session-identity strip (issue #60)** — the harness's
+   own session-identity variables (`SESSION_ENV_STRIP`, currently just
+   `OPENCODE_SESSION_ID`) are ALWAYS removed, applied AFTER the overlay
+   exactly like `env_deny`, so an explicit
+   `env={"OPENCODE_SESSION_ID": ...}` cannot smuggle the orchestrator's
+   session into the child. **This is a default behavior change** — and
+   deliberate: a library user must never leak their orchestrator session
+   into a spawned child. A child that inherits the session id would
+   recursively ATTACH to the parent's session, and one runner's context
+   would silently color another's runs. **There is no opt-out** — an
+   escape hatch (`env_allow=[...]` or honoring the overlay) would
+   re-open the smuggling hole the strip exists to close; the supported,
+   explicit channel for forwarding a session to a child is the
+   `session=` run option. Every other inherited variable still passes
+   through byte-identically.
+5. **The `env_deny=` rail, if any** — a list of environment *names* that is
+   REMOVED from the final child environment (it composes with the
+   default strip above). Stripping happens **after**
    the overlay, so a denied name cannot be smuggled back in with an
    explicit `env={"NAME": ...}` — a rail an overlay could bypass would not
    be a rail. Denied names absent from the environment are silent no-ops.
 
-`env=None` (the default) means no overlay: the child inherits everything as
-before. Example:
+`env=None` (the default) means no overlay: the child inherits everything
+as before, modulo the always-on session-identity strip — when no strip
+name sits in `os.environ` the env is even passed as `None`
+(byte-identical full inheritance, zero copying). Example:
 
 ```python
 agent = ranger.Ranger(cwd=".", env={"OPENCODE_LOG": "debug"})
 ```
 
 Note that the `env=` overlay cannot *remove* an inherited variable —
-removal is what the `env_deny=` rail is for. Secrets in your environment
+removal is what the `env_deny=` rail is for (`OPENCODE_SESSION_ID` is
+already removed by default, issue #60). Secrets in your environment
 are passed through to the agent's harness child **by design** (the agent
 may need them); `env_deny` is the mechanical off-switch per name:
 
@@ -146,6 +166,35 @@ agent.ask("hi", env_deny=["AWS_SECRET_ACCESS_KEY",
                           "OPENROUTER_API_KEY"])   # this run only
 lean = agent.with_config(env_deny=["AWS_SECRET_ACCESS_KEY"])
 ```
+
+**Concurrent fleets on cgroup-limited hosts (issue #60 recipe).** A
+fleet of N concurrent Rangers each inherits your FULL environment —
+when your orchestrator's config boots an MCP-server + plugin fleet,
+every child boots it too (~10 processes per runner; ~10·N processes
+inside ONE bounded memory cgroup). On a memcg-limited host that shows
+up as runners dying with `exit -6` (SIGABRT — a Bun/JSC
+failed-allocation abort) or `Failed to start HTTP Client thread:
+EAGAIN` (pids/threads limit). ranger classifies those crashes as
+capacity pressure and paces retries (see [Errors](#errors)); the real
+fix is making each child CHEAP — point it at a minimal opencode
+config so it costs one Bun process, not ~10:
+
+```python
+# a config with no mcp/plugin entries; one process per runner
+LEAN = str(Path("configs/lean-opencode.json").resolve())
+
+runners = [ranger.Ranger(cwd=f"repo-{i}",
+                         env={"OPENCODE_CONFIG": LEAN},
+                         env_deny=["AWS_SECRET_ACCESS_KEY"],
+                         retries=3)
+           for i in range(n)]
+```
+
+Compose with `env_deny` for secrets the harness must not see. Size the
+fleet by budget, not hope: safe concurrency ≈ memcg limit ÷ measured
+per-runner RSS — on the issue-#60 fleet this was the difference
+between ~4 and 19+ safe concurrent runners. The README's "Concurrent
+fleets (cgroup-limited hosts)" section carries the trap in full.
 
 ### Per-call overrides
 
@@ -846,7 +895,9 @@ if not result["achieved"]:
 Behavioral contract, pinned by mocked tests: per-call `retries` honored
 (transport-class only), timeouts raise `RangerTimeout` and kill the
 process group, nonzero CLI exits raise `RangerHarnessError` with the
-stderr detail, a missing CLI raises with the adapter's install hint, and
+stderr detail (capacity-signature crashes set `capacity=True` and pace
+retries with the same 2.0 → 8.0 → 30.0 s backoff as the sync path,
+issue #60), a missing CLI raises with the adapter's install hint, and
 `agent.last` / `agent.context` record exactly as the sync path does.
 Cancelling the awaitable kills the CLI subprocess — the asyncio analogue
 of the sync path's KeyboardInterrupt semantics. There is **no live
@@ -1414,6 +1465,28 @@ keep working:
   runs `--json`) — produced **no parseable output events** (schema
   drift; see below).
 
+**Capacity-crash classification (issue #60).** `RangerHarnessError`
+gains a machine-checkable `capacity` attribute (class default `False` —
+deliberately ONE shape at the shared transport seam, law 5, never a
+subclass). It is `True` exactly when the failure signature is
+ENVIRONMENT pressure, not a prompt/model failure: the child died on
+SIGABRT (`returncode -6` — a Bun/JSC failed-allocation abort under a
+memory cgroup limit) or its stderr names thread/resource exhaustion
+(case-insensitive substrings: `Failed to start HTTP Client thread`,
+`EAGAIN` — the pids/threads limit). Classification is honest, never
+fabricated: ordinary timeouts and harness failures keep
+`capacity=False`, and a bad model id that happens to echo those
+letters is not classified. Under `retries=`, a capacity-classified
+crash sleeps a **fixed escalating backoff before each respawn** —
+retry 1 waits **2.0 s**, retry 2 waits **8.0 s**, retry 3 and every
+later one wait **30.0 s** (memcg pressure takes tens of seconds to
+drain; the milestones are constant, documented behavior — there is no
+`backoff=` option). Every other transport failure keeps today's
+instant respawn. Law 3: backoff only PACES retries — exhaustion is
+never swallowed, and the final error after retries is the same honest
+`RangerHarnessError` (message and class unchanged, `capacity=True`).
+The async twins share the same schedule via the same seam.
+
 Schema-drift guard (issue #32): in opencode's JSON mode (`stats=True`,
 `--format json`) a run that exits 0 but whose non-empty stdout yields
 zero recognized text parts AND no session id raises
@@ -1443,6 +1516,7 @@ any later run.
 | agent `cwd` does not exist | `RangerError` |
 | harness process could not be spawned (permissions, ENOEXEC, ...) | `RangerHarnessError` with cause |
 | run exits non-zero (bad model, harness error) | `RangerHarnessError` with stderr |
+| run dies on SIGABRT (`exit -6`) or stderr says `Failed to start HTTP Client thread` / `EAGAIN` | `RangerHarnessError` with stderr, `capacity=True` — retries sleep the escalating backoff (2.0 → 8.0 → 30.0 s) |
 | opencode stats run exits 0, output non-empty but no JSONL event shape matches (schema drift) | `RangerHarnessError` with the clipped raw stdout tail |
 | codex run exits 0, output non-empty but no event shape matches anywhere (no text, no thread id, no usage — schema drift) | `RangerHarnessError` with the clipped raw stdout tail |
 | run exceeds `timeout` | `RangerTimeout("… timed out …")` |

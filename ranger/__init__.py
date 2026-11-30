@@ -147,14 +147,21 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
         retries: how many times to re-attempt a failed run when the
             failure is transport-class (`RangerTimeout` — the run
             exceeded its timeout, or `RangerHarnessError` — the CLI is
-            missing or exited unexpectedly). Prompt-contract failures
+            missing or exited unexpectedly). Capacity-class crashes
+            (`RangerHarnessError.capacity` — SIGABRT / thread or
+            resource exhaustion, issue #60) sleep a fixed escalating
+            backoff (2.0 → 8.0 → 30.0 s) before each respawn; every
+            other failure respawns instantly. Prompt-contract failures
             (plain `RangerError`) never retry and raise immediately.
             Default 0.
         env: optional dict of environment variables merged over the fully
             inherited `os.environ` for the child CLI process (extend, never
             replace). `None` (default) means the child inherits everything
-            untouched. See the "Child process environment" section of
-            docs/API.md.
+            except the harness's own session-identity variables —
+            `OPENCODE_SESSION_ID` is ALWAYS stripped (issue #60: a child
+            must never bind back to the orchestrator's session, and an
+            explicit `env=` overlay cannot smuggle it back). See the
+            "Child process environment" section of docs/API.md.
         allow: safety rail — list of path globs the agent may touch.
             `None`/empty (default) keeps today's behavior; non-empty
             restricts mutating commands to matching paths (fully
@@ -196,9 +203,11 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: async twin — inert everywhere else.
     evidence = None
 
-    #: per-run default for the opt-in child-env deny rail: None = the
-    #: harness child keeps inheriting everything, byte-identical to
-    #: today. Set per call (`ask(..., env_deny=["AWS_SECRET_ACCESS_KEY"])`),
+    #: per-run default for the opt-in child-env deny rail: None = no
+    #: USER rail — the child keeps inheriting everything the default
+    #: session-identity strip allows (issue #60 always removes
+    #: SESSION_ENV_STRIP — currently just OPENCODE_SESSION_ID — no
+    #: opt-out). Set per call (`ask(..., env_deny=["AWS_SECRET_ACCESS_KEY"])`),
     #: keep a policy with `with_config(env_deny=[...])`, or assign the
     #: attribute directly — no ctor keyword exists because the ctor
     #: sits at its 22-parameter budget, the same trade skills_budget

@@ -20,7 +20,7 @@ import ranger
 from ranger import Ranger, RangerError
 from ranger import DEFAULT_MODEL
 
-from _fakes import FakePopen
+from _fakes import FakePopen, session_free_environ
 
 
 def fake_run(stdout="", stderr="", returncode=0):
@@ -128,9 +128,12 @@ def test_ranger_model_env_override():
 
 def test_run_no_pwd_env_without_cwd():
     agent = Ranger()
-    with mock.patch("ranger._engine._Popen", return_value=fake_run("ok")) as m:
+    with session_free_environ(), \
+            mock.patch("ranger._engine._Popen", return_value=fake_run("ok")) as m:
         agent.ask("hi")
-    # env=None means "inherit": no PWD override is injected without a cwd
+    # env=None means "inherit": no PWD override is injected without a
+    # cwd — provided no session-identity var needs the default strip
+    # (issue #60 always removes OPENCODE_SESSION_ID from children)
     assert m.call_args.kwargs.get("env") is None
 
 

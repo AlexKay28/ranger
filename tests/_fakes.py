@@ -87,6 +87,23 @@ def harness_and_git(fake, git_seam="ranger.subprocess.run",
 
 
 @contextmanager
+def session_free_environ():
+    """Pin ``os.environ`` WITHOUT the harness's own session-identity
+    vars (issue #60): ranger ALWAYS strips ``SESSION_ENV_STRIP`` from
+    child envs, so tests pinning the byte-identical ``None`` fast path
+    (or full-env equality) must control those names — under an
+    opencode-orchestrated runner the parent env really carries
+    ``OPENCODE_SESSION_ID``, and the strip would (correctly) fire.
+    """
+    import os
+    from ranger._util import SESSION_ENV_STRIP
+    kept = {k: v for k, v in os.environ.items()
+            if k not in SESSION_ENV_STRIP}
+    with mock.patch.dict(os.environ, kept, clear=True):
+        yield
+
+
+@contextmanager
 def _both_patches(fake, git_seam, agent_seam):
     with mock.patch(git_seam, side_effect=fake), \
          mock.patch(agent_seam, side_effect=partial(AgentPopenFake,
