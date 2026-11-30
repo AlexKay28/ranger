@@ -193,6 +193,10 @@ allowlist (PATH/HOME/locale/TERM/TMPDIR/SHELL/USER/LOGNAME) instead of
 inherit-everything contract is under review for a 0.11.0 flip. Size
 by budget, not hope: safe concurrency ≈ memcg limit ÷ measured per-runner RSS
 (on the field fleet this was the difference between ~4 and 19+ runners).
+Per-child resource rails compose with it: `child_limits={"as_mb": 1024,
+"nproc": 64}` (per-call or `with_config`) arms each child with its own
+rlimits via a `prlimit` wrapper, so one runaway dies at ITS limit instead
+of eating the fleet's shared budget.
 Details: "Child process environment" in docs/API.md.
 
 ## Model discovery & configuration

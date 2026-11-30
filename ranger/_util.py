@@ -22,7 +22,7 @@ _RUN_KEYS = (
     "model", "timeout", "auto", "session", "agent", "mode", "title", "thinking",
     "pretty", "memory", "skills", "effort", "stats", "backend", "memory_budget",
     "retries", "env", "allow", "deny", "dry_run", "skills_budget",
-    "evidence", "env_deny", "run_log", "lean_env",
+    "evidence", "env_deny", "run_log", "lean_env", "child_limits",
 )
 
 # Quote/clip lengths (chars) — one named place per frozen number, so an
@@ -106,6 +106,38 @@ CAPACITY_STDERR_MARKERS = ("failed to start http client thread", "eagain")
 # only — the final error after retries is the same honest failure
 # (law 3); non-capacity harness failures keep today's instant respawn.
 CAPACITY_BACKOFF_S = (2.0, 8.0, 30.0)
+
+# Per-child resource caps (issue #62): the honest minimal set of
+# rlimits a child_limits policy may pin on one harness child — each
+# key defensible in one clause (kernel semantics documented where the
+# policy is applied, ranger/_engine.py, and in docs/API.md):
+#   as_mb   — RLIMIT_AS in MiB: a runaway allocator dies at ITS limit
+#             instead of tripping the fleet's shared memcg (issue #62)
+#   cpu_s   — RLIMIT_CPU in seconds: a CPU spin becomes a loud SIGXCPU
+#             death instead of burning the slot until the timeout
+#   nproc   — RLIMIT_NPROC: caps fork storms (Linux counts per-user,
+#             see the docstring — the whole fleet shares one uid count)
+#   nofile  — RLIMIT_NOFILE: caps file-descriptor leaks
+# The value maps to (prlimit flag, multiplier to the kernel unit) —
+# argv order is the dict's alphabetical key order, so the built prefix
+# is deterministic for a given policy.
+_CHILD_LIMITS_SPECS = {
+    "as_mb": ("--as=", 1024 * 1024),
+    "cpu_s": ("--cpu=", 1),
+    "nofile": ("--nofile=", 1),
+    "nproc": ("--nproc=", 1),
+}
+
+# the util-linux wrapper binary the caps ride on (PRLIMIT_BIN(1))
+PRLIMIT_BIN = "prlimit"
+
+# Cap-death returncodes (issue #62): SIGKILL (-9) and SIGXCPU (-24)
+# are classified capacity ONLY under an explicit child_limits policy —
+# without one, -9/-24 keep today's unclassified behavior (a kernel
+# OOM-kill or an operator kill is not automatically the child's cap).
+SIGKILL_RC = -9
+SIGXCPU_RC = -24
+CAP_LIMIT_RCS = (SIGKILL_RC, SIGXCPU_RC)
 
 # Live progress rendering: elapsed clock and clipped note/preview texts.
 SECONDS_PER_MIN = 60     # mm:ss elapsed divisor (progress + spinner)

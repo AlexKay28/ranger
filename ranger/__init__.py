@@ -250,6 +250,32 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: everything; the flip is under review per issue #61.
     lean_env = False
 
+    #: per-run default for the opt-in per-child resource caps (issue
+    #: #62): None (default) = off, byte-identical spawns today. A dict
+    #: of {name: positive int} arms the harness child with its OWN
+    #: rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...`
+    #: argv wrapper (util-linux prlimit(1); the sync and async twins
+    #: spawn the same prefixed argv): `as_mb` (RLIMIT_AS in MiB — a
+    #: runaway allocator dies at ITS limit instead of tripping the
+    #: fleet's shared memcg), `cpu_s` (RLIMIT_CPU in seconds — a CPU
+    #: spin becomes a loud SIGXCPU instead of burning the slot),
+    #: `nproc` (RLIMIT_NPROC — caps fork storms; Linux counts
+    #: PER-USER, so a whole fleet under one uid shares the count),
+    #: `nofile` (RLIMIT_NOFILE — caps fd leaks). Limits apply to the
+    #: direct child and are inherited by exec'd descendants. A child
+    #: that dies at its cap classifies as capacity (`RangerHarnessError
+    #: .capacity`; under a cap SIGKILL -9 and SIGXCPU -24 map too), so
+    #: its retries pace like the memcg crash it replaces — never
+    #: laundered as a model failure. Validated at the shared options
+    #: seam (unknown keys / bad values refuse early, before any spawn).
+    #: Set per call (`ask(..., child_limits={"as_mb": 1024})`), keep a
+    #: policy with `with_config(child_limits=...)`, or assign the
+    #: attribute — no ctor keyword (the 22-parameter budget, the same
+    #: trade skills_budget/evidence/env_deny/run_log/lean_env made).
+    #: Applies to harness child runs (sync and async twins); gate()
+    #: and ranger's own git plumbing keep today's behavior.
+    child_limits = None
+
     def __init__(
         self,
         model: str | None = None,

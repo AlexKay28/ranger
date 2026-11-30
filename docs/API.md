@@ -101,6 +101,7 @@ ranger.Ranger(
 | `env_deny` | `None` (per-call / `with_config`, no ctor param) | child-env safety rail: list of environment NAMES removed from the spawned harness CLI's environment, stripped AFTER the `env=` overlay — an explicit `env={"NAME": ...}` cannot smuggle a denied name back in. Names absent from the environment are silent no-ops. Applies to the harness child runs (sync and async twins); `gate()` and ranger's own git plumbing keep today's env. Like `skills_budget`/`evidence` there is no ctor keyword (the ctor sits at its parameter budget), so keep a policy with `with_config(env_deny=[...])` or assign the attribute |
 | `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
 | `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is under review for 0.11.0** (issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
+| `child_limits` | `None` (per-call / `with_config`, no ctor param) | opt-in per-child resource rails (issue #62): a dict like `{"as_mb": 1024, "nproc": 64}` arms ONE harness child with its own rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...` argv wrapper, so a runaway dies at ITS limit instead of tripping the fleet's shared memcg. Keys (each kernel-honest): `as_mb` (RLIMIT_AS in MiB), `cpu_s` (RLIMIT_CPU in seconds — a spin becomes a loud SIGXCPU), `nproc` (RLIMIT_NPROC — Linux counts PER-USER), `nofile` (RLIMIT_NOFILE). Validated at the shared options seam (`ValueError` on non-dict/unknown key/non-positive-int, before any spawn). See [Per-child resource caps](#per-child-resource-caps). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`); keep a policy with `with_config(child_limits=...)` or assign the attribute |
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
@@ -233,6 +234,47 @@ per-runner RSS — on the issue-#60 fleet this was the difference
 between ~4 and 19+ safe concurrent runners. The README's "Concurrent
 fleets (cgroup-limited hosts)" section carries the trap in full.
 
+**Per-child resource caps (issue #62: `child_limits`).** Backoff paces
+the fleet after a capacity crash; `child_limits` stops the NEXT one
+from happening: a dict of rlimits applied at spawn turns "13/19
+runners die mysteriously" into "one child hits ITS limit and fails
+loudly" — the fleet survives and the error names the cramped
+resource. It pairs with `lean_env` (process COUNT control):
+
+```python
+runners = [ranger.Ranger(cwd=f"repo-{i}")
+           .with_config(lean_env=True, retries=3,
+                        child_limits={"as_mb": 1024, "nproc": 64})
+           for i in range(n)]
+```
+
+Mechanism, documented honestly: the resolved spawn argv is prefixed
+`prlimit --as=... --nproc=... <cmd>` (util-linux `prlimit(1)`; a
+missing binary refuses the run with `RangerError` before any spawn —
+never at child-run time). A Python-side `preexec_fn` + `resource
+.setrlimit` was evaluated and rejected: it is documented thread-
+unsafe in a multi-threaded process and cannot honestly serve the
+asyncio transport, while the wrapper gives BOTH transports one
+shared argv (law 1) resolved at one prep seam (law 5). Kernel
+semantics, stated exactly:
+
+- **The limits apply to the direct child** and are inherited by
+  every process the CLI execs/spawns from it.
+- **`nproc` (RLIMIT_NPROC) is per-user on Linux**: the cap counts
+  processes of the child's real uid, so it may refuse the child's
+  OWN fork attempts while other-user processes are unaffected —
+  and a whole fleet running under ONE uid shares that count.
+- **Memory (`as_mb`) deaths reuse the #60 capacity classification**
+  (SIGABRT `exit -6` / an `EAGAIN` stderr marker), and under an
+  explicit policy SIGKILL (`exit -9`) and SIGXCPU (`exit -24`, the
+  CPU-limit kill) classify `RangerHarnessError.capacity` too — a
+  capped child's death paces the escalating backoff like the memcg
+  crash it replaced, never launders as a model failure. WITHOUT the
+  policy, `-9`/`-24` keep today's unclassified shape.
+- Off by default: no policy, no prefix, byte-identical spawns.
+  Applies to harness child runs (sync and async twins); `gate()` and
+  ranger's own git plumbing keep today's behavior.
+
 ### Per-call overrides
 
 Every command method (`ask`, `summarize`, `read`, `write`, `do`, `edit`, `search`, `trace`, `test`, `lint`, `diagnose`, `critique`, `check`,
@@ -241,7 +283,7 @@ that single call only — **except `cwd`**, which is agent identity and is
 constructor/`with_config`-only. Unknown keywords raise `TypeError`
 immediately — typos fail loudly, never silently — and bad option
 values (`effort`, `evidence`, `skills_budget`, `run_log`, `lean_env`,
-rail specs, `dry_run`) are refused just as early: the mutating
+`child_limits`, rail specs, `dry_run`) are refused just as early: the mutating
 commands and the loops
 (`do`/`write`/`edit`/`until`/`attempt`/`resolve`/`fix`) validate keys
 AND values before any git probe or auto-snapshot, so a doomed call

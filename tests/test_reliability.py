@@ -1240,6 +1240,206 @@ class TestCapacityCrash:
         assert str(info.value) == "opencode run failed (exit -6):\n"
 
 
+class TestChildLimits:
+    """issue #62: per-child resource rails — optional prlimit caps.
+
+    `child_limits={"as_mb": ..., "cpu_s": ..., "nproc": ...,
+    "nofile": ...}` (per call, `with_config` policy, or attribute)
+    arms the harness child with its OWN rlimits via a `prlimit(1)`
+    argv wrapper resolved at the shared prep seam, so one runaway
+    dies at ITS limit instead of eating the fleet's shared budget.
+    Off by default: argv and spawn kwargs are byte-identical today.
+    A capped child's kill signatures (SIGKILL -9 / SIGXCPU -24 under
+    the policy, SIGABRT/EAGAIN as always) classify capacity, so cap
+    deaths pace backoff instead of laundering as model failures. All
+    spawns mocked; the PATH probe for prlimit is stubbed (no real
+    rlimit is ever set in tests)."""
+
+    #: one full policy → its deterministic alphabetical-key prefix
+    CAPS = {"as_mb": 1024, "cpu_s": 600, "nofile": 256, "nproc": 64}
+    PREFIX = ["prlimit", "--as=1073741824", "--cpu=600",
+              "--nofile=256", "--nproc=64"]
+    WHICH = "ranger._engine.shutil.which"
+    ASYNC_SPAWN = "asyncio.create_subprocess_exec"
+
+    def _which_ok(self):
+        return mock.patch(self.WHICH, return_value="/usr/sbin/prlimit")
+
+    class _FakeAsyncProc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"ok\n", b""
+
+    def _async_factory(self, calls, returncode=0):
+        async def factory(*cmd, **kw):
+            calls.append({"argv": list(cmd), "kwargs": kw})
+            proc = self._FakeAsyncProc()
+            proc.returncode = returncode
+            return proc
+        return factory
+
+    def test_off_by_default_spawn_argv_and_kwargs_byte_identical(self):
+        agency = Ranger(cwd=".")
+        assert agency.child_limits is None
+        with mock.patch(
+                "ranger._engine._Popen",
+                return_value=fake_run("ok")) as run_mock, \
+                mock.patch(self.WHICH) as which_mock:
+            agency.ask("hi")
+        argv, kwargs = run_mock.call_args.args, run_mock.call_args.kwargs
+        assert argv[0][0] == "opencode"        # the bare backend argv
+        assert "prlimit" not in argv[0]
+        assert "preexec_fn" not in kwargs      # no Python-side fork hook
+        which_mock.assert_not_called()         # no PATH probe either
+
+    def test_policy_prefixes_the_sync_spawn_argv(self):
+        agency = Ranger(cwd=".")
+        with mock.patch(
+                "ranger._engine._Popen",
+                return_value=fake_run("ok")) as run_mock, \
+                self._which_ok() as which_mock:
+            agency.ask("hi", child_limits=self.CAPS)
+        argv = run_mock.call_args.args[0]
+        assert argv == self.PREFIX + argv[len(self.PREFIX):]
+        assert argv[:5] == self.PREFIX
+        assert argv[5] == "opencode"           # the real CLI follows
+        which_mock.assert_called_once_with("prlimit")
+
+    def test_async_twin_gets_the_same_prefixed_argv(self):
+        agency = Ranger(cwd=".")
+        calls = []
+        with mock.patch(self.ASYNC_SPAWN,
+                        side_effect=self._async_factory(calls)), \
+                self._which_ok():
+            asyncio.run(agency.ask_async("hi", child_limits=self.CAPS))
+        argv = calls[0]["argv"]
+        assert argv[:5] == self.PREFIX
+        assert argv[5] == "opencode"           # sync and async: one seam
+
+    def test_with_config_policy_and_per_call_precedence(self):
+        # with_config keeps a policy; a per-call dict fully replaces it
+        # (whole-value replace, like env=); per-call None CLEARS it
+        agency = Ranger(cwd=".")
+        policy = agency.with_config(child_limits={"as_mb": 512})
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("ok")) as run_mock, \
+                self._which_ok():
+            policy.ask("hi")
+        assert run_mock.call_args.args[0][:2] == ["prlimit", "--as=536870912"]
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("ok")) as run_mock, \
+                self._which_ok():
+            policy.ask("hi", child_limits={"nproc": 8})
+        assert run_mock.call_args.args[0][:2] == ["prlimit", "--nproc=8"]
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("ok")) as run_mock:
+            policy.ask("hi", child_limits=None)   # None = off for this call
+        assert "prlimit" not in run_mock.call_args.args[0]
+
+    def test_bad_specs_refuse_at_the_seam_before_spawn(self):
+        agency = Ranger(cwd=".")
+        bad_specs = ["yes", 1024, [("as_mb", 2)], {},        # non-dict/empty
+                     {"rlimit_as": 1},                        # unknown key
+                     {"as_mb": 0}, {"nproc": -1},             # not positive
+                     {"nofile": True}, {"cpu_s": "600"},      # not ints
+                     {"as_mb": 1.5}]
+        with mock.patch("ranger._engine._Popen") as spawn_mock:
+            for bad in bad_specs:
+                with pytest.raises(ValueError, match="child_limits"):
+                    agency.ask("hi", child_limits=bad)
+                with pytest.raises(ValueError, match="child_limits"):
+                    agency.quote("hi", child_limits=bad)  # seam validates too
+            spawn_mock.assert_not_called()      # refused BEFORE any spawn
+
+    def test_missing_prlimit_refuses_before_spawn(self):
+        agency = Ranger(cwd=".")
+        with mock.patch(self.WHICH, return_value=None), \
+                mock.patch("ranger._engine._Popen") as spawn_mock:
+            with pytest.raises(RangerError, match="prlimit"):
+                agency.ask("hi", child_limits={"as_mb": 1024})
+        spawn_mock.assert_not_called()      # never at child-run time
+
+    def test_sigxcpu_death_under_a_cap_is_capacity(self):
+        agency = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("", returncode=-24)), \
+                self._which_ok():
+            with pytest.raises(RangerHarnessError) as info:
+                agency.ask("hi", child_limits={"cpu_s": 600})
+        assert info.value.capacity is True
+
+    def test_sigkill_death_under_a_cap_is_capacity(self):
+        agency = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("", returncode=-9)), \
+                self._which_ok():
+            with pytest.raises(RangerHarnessError) as info:
+                agency.ask("hi", child_limits={"as_mb": 256})
+        assert info.value.capacity is True
+
+    def test_sigkill_without_a_cap_keeps_todays_shape(self):
+        # pinned: -9 is NOT unconditionally capacity — without the
+        # policy it is more often a kernel OOM-kill / operator kill
+        agency = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("", returncode=-9)):
+            with pytest.raises(RangerHarnessError) as info:
+                agency.ask("hi")
+        assert info.value.capacity is False
+
+    def test_ordinary_failure_under_a_cap_is_not_laundered(self):
+        agency = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("", stderr="boom",
+                                               returncode=3)), \
+                self._which_ok():
+            with pytest.raises(RangerHarnessError) as info:
+                agency.ask("hi", child_limits=self.CAPS)
+        assert info.value.capacity is False
+
+    def test_nproc_fork_refusal_maps_through_the_eagain_marker(self):
+        # an RLIMIT_NPROC hit surfaces as a fork EAGAIN on stderr —
+        # classified capacity by the EXISTING #60 marker, capped or not
+        agency = Ranger(cwd=".")
+        with mock.patch(
+                "ranger._engine._Popen",
+                return_value=fake_run("", stderr="fork: retry: "
+                                                "Resource temporarily "
+                                                "unavailable: EAGAIN",
+                                       returncode=1)), \
+                self._which_ok():
+            with pytest.raises(RangerHarnessError) as info:
+                agency.ask("hi", child_limits={"nproc": 8})
+        assert info.value.capacity is True
+
+    def test_cap_death_paces_the_capacity_backoff(self):
+        # the cap death flows into the SAME #60 escalation: retry 1
+        # waits 2.0s before respawning into the same wall
+        agency = Ranger(cwd=".", retries=1)
+        with mock.patch("ranger._engine._Popen",
+                        side_effect=[fake_run("", returncode=-9)] * 2), \
+                self._which_ok(), \
+                mock.patch("ranger._engine.time.sleep") as sleep_mock:
+            with pytest.raises(RangerHarnessError) as info:
+                agency.ask("hi", child_limits={"as_mb": 256})
+        assert sleep_mock.call_args_list == [mock.call(2.0)]
+        assert info.value.capacity is True
+
+    def test_async_cap_death_classifies_capacity_too(self):
+        agency = Ranger(cwd=".")
+        calls = []
+        with mock.patch(
+                self.ASYNC_SPAWN,
+                side_effect=self._async_factory(calls, returncode=-9)), \
+                self._which_ok():
+            with pytest.raises(RangerHarnessError) as info:
+                asyncio.run(agency.ask_async("hi",
+                                             child_limits={"as_mb": 256}))
+        assert info.value.capacity is True
+
+
+
 class TestGateEvidence:
     """until() must carry WHY the gate said what it said.
 
