@@ -84,7 +84,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 
 ## Repository map
 
-Full layout of the repository at `0.9.2` (annotated; the `ranger/*.py`
+Full layout of the repository at `0.10.0` (annotated; the `ranger/*.py`
 module roles live in the file map above, the interactive diagrams in
 [system-analysis.md](system-analysis.md)):
 
@@ -142,7 +142,7 @@ ranger/
   shipping; the suite itself fully mocks subprocesses, so CI runs on
   any machine with no CLIs and no API keys.
 - `main` is the only branch; releases are tagged (current package version:
-  `0.9.2`), CI green on every push.
+  `0.10.0`), CI green on every push.
 
 One-liner for a stranger: *ranger turns the headless opencode/codex
 CLIs into a Python library — the agent is a function call, and the
