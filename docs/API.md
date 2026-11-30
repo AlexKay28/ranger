@@ -100,6 +100,7 @@ ranger.Ranger(
 | `evidence` | `None` (per-call / `with_config`, no ctor param) | opt-in richer `check()` return: with `evidence=True`, `check()` / `check_async()` return `{"ok": bool, "evidence": str}` — the one short evidence line the frozen prompt allows after the YES/NO verdict — instead of the bare bool. Inert for every other command |
 | `env_deny` | `None` (per-call / `with_config`, no ctor param) | child-env safety rail: list of environment NAMES removed from the spawned harness CLI's environment, stripped AFTER the `env=` overlay — an explicit `env={"NAME": ...}` cannot smuggle a denied name back in. Names absent from the environment are silent no-ops. Applies to the harness child runs (sync and async twins); `gate()` and ranger's own git plumbing keep today's env. Like `skills_budget`/`evidence` there is no ctor keyword (the ctor sits at its parameter budget), so keep a policy with `with_config(env_deny=[...])` or assign the attribute |
 | `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
+| `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is under review for 0.11.0** (issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
@@ -145,6 +146,35 @@ CLI runs, and the `gate()` shell command) sees exactly this environment:
    the overlay, so a denied name cannot be smuggled back in with an
    explicit `env={"NAME": ...}` — a rail an overlay could bypass would not
    be a rail. Denied names absent from the environment are silent no-ops.
+6. **The lean policy, if `lean_env=True` (issue #61)** — the whole
+   inheritance chain above is REPLACED: `os.environ` is bypassed
+   entirely and the child env is built from a FROZEN curated
+   allowlist instead — the variables a CLI harness needs to RUN and
+   nothing it merely likes: `PATH` (exec the CLI and its tools),
+   `HOME` (config/state home; the XDG defaults derive from it), the
+   locale family `LANG` **plus every `LC_*` name** (glibc reads any
+   `LC_*` — `LC_ALL`, `LC_CTYPE`, even an exotic `LC_FOO` — so the
+   family forwards whole, not by exact name), `TERM`, `TMPDIR`,
+   `SHELL`, `USER`, `LOGNAME`. Deliberately out: every `OPENCODE_*`,
+   MCP/plugin-ish name (stripping the inherited-config fleet
+   multiplier IS the point), API tokens, `XDG_*` overrides (a want,
+   not a need — pass one via `env=` if your setup relocates caches).
+   Composition order is exact: **curated base ← `PWD`=cwd ← `env=`
+   overlays ← `env_deny` ← the always-on session-identity strip
+   (last-of-all, so the overlay cannot smuggle the orchestrator's
+   session)**. `lean_env` composes the same way on the sync and async
+   twins; `gate()` and ranger's own git plumbing keep today's
+   full-inherit env, exactly like `env_deny`.
+
+   **Failure shape is today's, unchanged.** A lean child that needs a
+   variable the curated base dropped fails with the same honest
+   `RangerHarnessError` carrying the CLI's own stderr — no silent
+   guessing, no variable added behind the caller's back, and NO magic
+   fallback to full inheritance. The supported fix is an explicit
+   `env={"NEEDED_VAR": ...}` overlay (it merges over the curated
+   base), never a wider frozen list. **Current default is
+   `lean_env=False` — the child inherits everything; the flip of this
+   default to `True` is under review for 0.11.0 (issue #61).**
 
 `env=None` (the default) means no overlay: the child inherits everything
 as before, modulo the always-on session-identity strip — when no strip
@@ -176,8 +206,7 @@ up as runners dying with `exit -6` (SIGABRT — a Bun/JSC
 failed-allocation abort) or `Failed to start HTTP Client thread:
 EAGAIN` (pids/threads limit). ranger classifies those crashes as
 capacity pressure and paces retries (see [Errors](#errors)); the real
-fix is making each child CHEAP — point it at a minimal opencode
-config so it costs one Bun process, not ~10:
+fix is making each child CHEAP — two rails that compose:
 
 ```python
 # a config with no mcp/plugin entries; one process per runner
@@ -187,6 +216,14 @@ runners = [ranger.Ranger(cwd=f"repo-{i}",
                          env={"OPENCODE_CONFIG": LEAN},
                          env_deny=["AWS_SECRET_ACCESS_KEY"],
                          retries=3)
+           for i in range(n)]
+
+# wholesale (issue #61): lean_env rebuilds each child's env from the
+# frozen curated allowlist, so NOTHING inherited can boot the fleet —
+# the explicit OPENCODE_CONFIG overlay is the one config it sees
+runners = [ranger.Ranger(cwd=f"repo-{i}")
+           .with_config(lean_env=True, env={"OPENCODE_CONFIG": LEAN},
+                        env_deny=["AWS_SECRET_ACCESS_KEY"], retries=3)
            for i in range(n)]
 ```
 
@@ -203,8 +240,9 @@ Every command method (`ask`, `summarize`, `read`, `write`, `do`, `edit`, `search
 that single call only — **except `cwd`**, which is agent identity and is
 constructor/`with_config`-only. Unknown keywords raise `TypeError`
 immediately — typos fail loudly, never silently — and bad option
-values (`effort`, `evidence`, `skills_budget`, `run_log`, rail specs,
-`dry_run`) are refused just as early: the mutating commands and the loops
+values (`effort`, `evidence`, `skills_budget`, `run_log`, `lean_env`,
+rail specs, `dry_run`) are refused just as early: the mutating
+commands and the loops
 (`do`/`write`/`edit`/`until`/`attempt`/`resolve`/`fix`) validate keys
 AND values before any git probe or auto-snapshot, so a doomed call
 never leaves a phantom snapshot ref behind. Priority rules:

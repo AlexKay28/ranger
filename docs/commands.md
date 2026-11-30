@@ -29,10 +29,11 @@ Immutable-configured copy of the agent — keep a fast one and a smart one side
 by side. Accepts any of `model`, `timeout`, `auto`, `session`, `agent`,
 `mode`, `title`, `thinking`, `pretty`, `memory`, `memory_budget`, `skills`,
 `effort`, `stats`, `backend`, `retries`, `env`, `allow`, `deny`, `dry_run`,
-`skills_budget`, `evidence`, `env_deny`, `run_log` — every per-call run
-option — plus `cwd` (agent identity). Unknown keys raise `TypeError`; the
-policy-only set `skills_budget`/`evidence`/`env_deny`/`run_log` has no
-constructor keyword, so `with_config` is its only policy path
+`skills_budget`, `evidence`, `env_deny`, `run_log`, `lean_env` — every
+per-call run option — plus `cwd` (agent identity). Unknown keys raise
+`TypeError`; the policy-only set `skills_budget`/`evidence`/`env_deny`/
+`run_log`/`lean_env` has no constructor keyword, so `with_config` is its
+only policy path
 (`run_log=<jsonl path>` turns on the append-only audit trail: one honest
 record per completed run and gate — see the Run audit log section of
 docs/API.md).
@@ -49,6 +50,14 @@ spawned harness child after the `env=` overlay (an explicit `env={...}`
 cannot bypass it; `env_deny=None` means no USER rail — the default
 session-identity strip of issue #60 still always removes
 `OPENCODE_SESSION_ID`; keep a policy with `with_config(env_deny=[...])`).
+Lean child env: `lean_env=True` (per-call or `with_config(lean_env=True)`)
+rebuilds the harness child's environment from a FROZEN curated allowlist
+(PATH/HOME/LANG plus the whole `LC_*` family, TERM, TMPDIR, SHELL, USER,
+LOGNAME) instead of `os.environ` — an inherited `OPENCODE_*`/MCP/plugin
+var can no longer boot its per-runner process fleet; explicit `env=`
+vars still merge over the curated base (that is the opt-in channel for
+anything extra). See the Child process environment section of
+docs/API.md.
 Audit trail: `run_log="session.jsonl"` (per-call or
 `with_config(run_log=...)`) appends one honest JSONL record per
 completed run and gate — prompt digested, never the text.
