@@ -230,6 +230,26 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: skills_budget/evidence/env_deny made).
     run_log = None
 
+    #: per-run default for the opt-in LEAN child environment (issue #61):
+    #: False (default) keeps the full-inherit contract above; True rebuilds
+    #: the harness child's env from the FROZEN curated allowlist
+    #: (ranger._util._LEAN_ENV_KEYS plus the LC_* locale family) instead of
+    #: os.environ — removing the inherited-config fleet multiplier
+    #: wholesale (one inherited OPENCODE_*/MCP/plugin var boots ~10
+    #: processes per child). Explicit env= overlays still merge OVER the
+    #: curated base (that is the supported channel for a needed extra
+    #: var, e.g. env={"OPENCODE_CONFIG": ...}), env_deny still strips
+    #: last, and the always-on SESSION_ENV_STRIP still strips last-of-all.
+    #: Set per call (`ask(..., lean_env=True)`), keep a policy with
+    #: `with_config(lean_env=True)`, or assign the attribute directly —
+    #: no ctor keyword exists (the ctor sits at its 22-parameter budget,
+    #: the same trade skills_budget/evidence/env_deny/run_log made).
+    #: Applies to the harness child runs (sync and async twins); gate()
+    #: and ranger's own git plumbing keep today's env, like env_deny.
+    #: THE 0.11.0 default-flip candidate: current default inherits
+    #: everything; the flip is under review per issue #61.
+    lean_env = False
+
     def __init__(
         self,
         model: str | None = None,

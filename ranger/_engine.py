@@ -15,7 +15,8 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     UI_RETRY_CLIP, RECALL_MSG_OVERHEAD, KILL_WAIT_S,
                     SECONDS_PER_MIN, RUN_NOTE_CLIP,
                     SESSION_ENV_STRIP, SIGABRT_RC,
-                    CAPACITY_STDERR_MARKERS, CAPACITY_BACKOFF_S)
+                    CAPACITY_STDERR_MARKERS, CAPACITY_BACKOFF_S,
+                    _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES)
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
@@ -35,6 +36,63 @@ def _warn_default_model():
 def _session_vars_to_strip() -> "list[str]":
     """Harness-identity names the parent env actually carries (#60)."""
     return [var for var in SESSION_ENV_STRIP if var in os.environ]
+
+
+def _apply_env_rails(child: dict, strip: "list[str]",
+                     deny: "list[str] | None") -> None:
+    """Strip the env rails off a finished child env, in place.
+
+    The ONE rail-application seam for both modes (law 5): the
+    always-on session-identity strip (#60) composes with the user
+    env_deny rail, and each applies AFTER the overlay — a rail an
+    overlay can bypass is not a rail.
+    """
+    for var in strip + list(deny or ()):
+        child.pop(var, None)
+
+
+def _lean_base_env() -> dict:
+    """The curated lean base (issue #61) pulled from ``os.environ``.
+
+    Every exact name in ``_LEAN_ENV_KEYS`` plus the WHOLE ``LC_*``
+    locale family (prefix semantics, documented in ``_LEAN_ENV_KEYS``)
+    that the parent env actually carries — the vars a CLI harness
+    needs to RUN, nothing it merely likes. Inheritance of everything
+    else is the caller's explicit ``env=`` business, never a guess.
+    """
+    base = {k: os.environ[k] for k in _LEAN_ENV_KEYS if k in os.environ}
+    base.update({k: v for k, v in os.environ.items()
+                 if k.startswith(_LEAN_ENV_PREFIXES)})
+    return base
+
+
+def _lean_child_env(cwd, overlay, deny, strip) -> dict:
+    """The LEAN-mode child env (issue #61) — composition, one place.
+
+    Inheritance of ``os.environ`` is BYPASSED entirely; the exact
+    documented order is: (1) curated base (``_lean_base_env()`` — the
+    vars a CLI harness needs to RUN; everything else the parent
+    carries is deliberately dropped), (2) ``PWD=cwd`` when pinned,
+    (3) the ``env`` overlay(s) merging OVER the base (the explicit
+    opt-in channel: an ``env={"OPENCODE_CONFIG": ...}`` SURVIVES while
+    an inherited OPENCODE_*/MCP/plugin var is gone), (4) ``deny``
+    (the env_deny rail) removing names, (5) the always-on
+    SESSION_ENV_STRIP removing harness-identity names LAST-of-all
+    (issue #60 — an explicit overlay cannot smuggle the
+    orchestrator's session back). A lean child that needs a missing
+    var fails as today's honest ``RangerHarnessError`` with the CLI's
+    own stderr — never a silent guess, never a var added behind the
+    caller's back, NEVER a magic fallback to full inheritance; the
+    supported fix is an explicit ``env={"NEEDED": ...}``, not a wider
+    frozen list. See "Child process environment" in docs/API.md for
+    the contract and the fleet recipe.
+    """
+    child = _lean_base_env()          # os.environ inheritance is
+    if cwd is not None:               # BYPASSED in lean mode
+        child["PWD"] = cwd
+    child.update(overlay)
+    _apply_env_rails(child, strip, deny)
+    return child
 
 
 def _run_failed(backend: str, returncode: int,
@@ -162,13 +220,16 @@ class EngineMixin:
     """Mixin — composed into ranger.Ranger (no bases)."""
 
     def _child_env(self, env: "dict | None" = None,
-                   deny: "list[str] | None" = None) -> "dict | None":
+                   deny: "list[str] | None" = None,
+                   lean=None) -> "dict | None":
         """Environment for child CLI processes.
 
         Full inherited ``os.environ`` (including secrets) extended with
         ``PWD=agent.cwd`` and the ``env`` overlay(s). A per-call ``env``
         merges OVER the per-instance ``env`` (same-key wins, unrelated
-        keys survive) — it extends, never replaces.
+        keys survive) — it extends, never replaces. LEAN MODE (issue
+        #61, ``lean_env`` truthy): inheritance is BYPASSED —
+        ``_lean_child_env`` builds the curated child env instead.
 
         SESSION-IDENTITY STRIP (issue #60, default ON): the harness's
         own session identity vars (``SESSION_ENV_STRIP`` — currently
@@ -185,10 +246,10 @@ class EngineMixin:
         Rationale and fleet recipes: "Child process environment" in
         docs/API.md.
         """
-        overlay: dict = dict(self.env) if self.env else {}
-        if env:
-            overlay.update(env)
+        overlay: dict = {**(self.env or {}), **(env or {})}
         strip = _session_vars_to_strip()
+        if lean:
+            return _lean_child_env(self.cwd, overlay, deny, strip)
         if self.cwd is None and not (overlay or deny or strip):
             return None
         child = dict(os.environ)
@@ -197,9 +258,17 @@ class EngineMixin:
         child.update(overlay)          # extends, never replaces
         # BOTH rails apply AFTER the overlay: the default session-identity
         # strip composes with env_deny, and neither can be smuggled past
-        for var in strip + list(deny or ()):
-            child.pop(var, None)
+        _apply_env_rails(child, strip, deny)
         return child
+
+    def _env_from_o(self, o: dict) -> "dict | None":
+        """Child env for one resolved options dict `o` — the ONE call
+        both spawn sites share (sync and async twins, law 1), so the
+        harness-children env contract (env overlay, env_deny rail,
+        lean mode + session strip) can never fork between transports.
+        """
+        return self._child_env(o.get("env"), o.get("env_deny"),
+                               o.get("lean_env"))
 
     @property
     def costs(self) -> dict:
@@ -343,6 +412,22 @@ class EngineMixin:
                 f"evidence must be a bool, got {evidence!r}")
 
     @staticmethod
+    def _validate_lean_env(lean_env) -> None:
+        """lean_env: None (off, like evidence) or a bool — refuse the rest.
+
+        Same shape as `_validate_evidence` (the established bool-policy
+        pattern): the value validates at the shared options seam, so
+        per-call, with_config policy and the class default all flow
+        through ONE check — a truthy string like lean_env="yes" is
+        refused early, never silently coerced to True.
+        """
+        if lean_env is None:
+            return
+        if not isinstance(lean_env, bool):
+            raise ValueError(
+                f"lean_env must be a bool, got {lean_env!r}")
+
+    @staticmethod
     def _validate_run_log(run_log) -> None:
         """run_log: None (off) or a non-empty JSONL path (str | Path).
 
@@ -396,6 +481,9 @@ class EngineMixin:
         self._validate_skills_budget(opts.get("skills_budget"))
         self._validate_evidence(opts.get("evidence"))
         self._validate_run_log(opts.get("run_log"))
+        # lean_env validation rides the same seam (issue #61) — a bad
+        # value refuses before any snapshot or spawn, like the rest
+        self._validate_lean_env(opts.get("lean_env"))
         # the env_deny rail validates here too, so even a mutating
         # command refuses a malformed spec before any snapshot
         _normalize_env_names("env_deny", opts.get("env_deny"))
@@ -607,9 +695,9 @@ class EngineMixin:
                 cmd,
                 cwd=self.cwd,
                 # o, not opts: adapters may fold settings into
-                # the env overlay inside build_cmd (e.g. the
-                # openhands backend maps model= to LLM_MODEL)
-                env=self._child_env(o.get("env"), o.get("env_deny")),
+                # the env overlay inside build_cmd (LLM_MODEL);
+                # lean_env (#61) rides o through _env_from_o
+                env=self._env_from_o(o),
                 timeout=prep["timeout"],
             )
         except FileNotFoundError:
@@ -670,9 +758,9 @@ class EngineMixin:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=self.cwd,
-                # o, not opts: adapters may fold settings into
-                # the env overlay inside build_cmd
-                env=self._child_env(o.get("env"), o.get("env_deny")),
+                # o, not opts: adapters fold settings into the env
+                # overlay in build_cmd; lean_env (#61) via _env_from_o
+                env=self._env_from_o(o),
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.DEVNULL,

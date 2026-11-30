@@ -812,7 +812,244 @@ class TestEnvDeny:
             spawn_mock.assert_not_called()
 
 
-class TestSessionIdentityStrip:
+class TestLeanEnv:
+    """issue #61: the lean_env policy — a CURATED child environment.
+
+    lean_env=True (per call, `with_config` policy, or attribute) builds
+    the harness child's env from the FROZEN curated base
+    (`_LEAN_ENV_KEYS` + the whole LC_* locale family) instead of
+    os.environ — removing the inherited-config fleet multiplier
+    wholesale: one inherited OPENCODE_*/MCP/plugin var boots ~10
+    processes per one-shot child. Off by default: today's byte-identical
+    full inheritance. All subprocess calls mocked; the parent env is
+    PINNED so assertions are exact."""
+
+    #: a fully pinned parent env: curated names + invasive noise
+    ENV = {
+        "PATH": "/usr/bin", "HOME": "/home/tester", "LANG": "en_US.UTF-8",
+        "LC_ALL": "en_US.UTF-8", "LC_CTYPE": "C.UTF-8", "LC_FOO": "fam",
+        "TERM": "xterm-256color", "TMPDIR": "/place/vartmp",
+        "SHELL": "/bin/bash", "USER": "tester", "LOGNAME": "tester",
+        # noise the lean child must NOT see
+        "OPENCODE_CONFIG": "/inherited.json",
+        "OPENCODE_MCP_SERVERS": "mcp-everything",
+        "OPENCODE_PLUGIN_IDS": "plugin-fleet",
+        "AWS_SECRET_ACCESS_KEY": "shh",
+        "RANGER_TEST_MARKER": "inherited",
+    }
+
+    def _pinned(self, extra=None):
+        env = dict(self.ENV, **(extra or {}))
+        return mock.patch.dict(os.environ, env, clear=True)
+
+    def _curated(self, extra=None):
+        """The expected curated base for ENV (+any pinned extras)."""
+        from ranger._util import _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES
+        pinned = dict(self.ENV, **(extra or {}))
+        return {k: pinned[k] for k in _LEAN_ENV_KEYS if k in pinned} | {
+            k: v for k, v in pinned.items()
+            if k.startswith(_LEAN_ENV_PREFIXES)}
+
+    def test_off_by_default_byte_identical_full_inherit(self):
+        # lean_env defaults False and _child_env keeps today's exact
+        # dict: invasive inherited vars present, nothing curated-only
+        agent = Ranger()
+        assert agent.lean_env is False
+        agent = Ranger(cwd=".")
+        with self._pinned():
+            assert agent._child_env() == {**os.environ, "PWD": agent.cwd}
+            assert agent._child_env({"EXTRA": "1"}) == {
+                **os.environ, "PWD": agent.cwd, "EXTRA": "1"}
+
+    def test_lean_child_is_curated_union_overlays(self):
+        # environment INHERITANCE is bypassed: exactly curated ∪
+        # overlays (PWD included when cwd is pinned) — nothing else
+        agent = Ranger(cwd=".")
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.ask("hi", lean_env=True)
+        assert run_mock.call_args.kwargs["env"] == \
+            self._curated() | {"PWD": agent.cwd}
+
+    def test_lean_strips_invasive_inherited_vars(self):
+        # one inherited OPENCODE_* / MCP / plugin var boots a fleet —
+        # the wholesale fix: none of them reach the lean child
+        agent = Ranger(cwd=".")
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.ask("hi", lean_env=True)
+        child_env = run_mock.call_args.kwargs["env"]
+        for invasive in ("OPENCODE_CONFIG", "OPENCODE_MCP_SERVERS",
+                         "OPENCODE_PLUGIN_IDS", "AWS_SECRET_ACCESS_KEY",
+                         "RANGER_TEST_MARKER"):
+            assert invasive not in child_env
+
+    def test_lean_lc_family_and_lang_all_survive(self):
+        # pinned family semantics: the WHOLE LC_* family passes
+        # (LC_ALL, LC_CTYPE, even an exotic LC_FOO) alongside LANG
+        agent = Ranger(cwd=".")
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.ask("hi", lean_env=True)
+            child = run_mock.call_args.kwargs["env"]
+        assert (child["LANG"], child["LC_ALL"]) == \
+            ("en_US.UTF-8", "en_US.UTF-8")
+        assert child["LC_CTYPE"] == "C.UTF-8"
+        assert child["LC_FOO"] == "fam"     # family, not exact names
+
+    def test_lean_strip_session_id_beats_the_overlay(self):
+        # strip is last-of-all even in lean mode (issue #60 composes):
+        # inherited AND smuggled OPENCODE_SESSION_ID both lose
+        agent = Ranger(cwd=".")
+        with self._pinned(
+                {"OPENCODE_SESSION_ID": "orchestrator-sess"}), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.ask("hi", lean_env=True,
+                      env={"OPENCODE_SESSION_ID": "_attack", "KEPT": "1"})
+        child_env = run_mock.call_args.kwargs["env"]
+        assert "OPENCODE_SESSION_ID" not in child_env
+        assert child_env["KEPT"] == "1"          # unrelated keys survive
+
+    def test_lean_env_deny_strips_last(self):
+        # the env_deny rail composes with lean: a denied curated name
+        # is gone, and an overlay cannot smuggle it back
+        agent = Ranger(cwd=".")
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.ask("hi", lean_env=True, env_deny=["LANG", "LC_ALL"],
+                      env={"LANG": "smuggled"})
+        child_env = run_mock.call_args.kwargs["env"]
+        assert "LANG" not in child_env
+        assert "LC_ALL" not in child_env
+
+    def test_lean_overlay_merges_over_the_curated_base(self):
+        # same-key wins for the overlay — the curated base is a BASE,
+        # and per-call env extends the instance env exactly as today
+        agent = Ranger(cwd=".", env={"RANGER_TEST_MARKER": "instance",
+                                     "PATH": "/instance/bin"})
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.ask("hi", lean_env=True,
+                      env={"RANGER_TEST_MARKER": "call"})
+        child_env = run_mock.call_args.kwargs["env"]
+        assert child_env["PATH"] == "/instance/bin"   # instance overlay
+        assert child_env["RANGER_TEST_MARKER"] == "call"  # per-call wins
+
+    def test_lean_explicit_config_overlay_survives_inheritance_dies(self):
+        # THE lean-child recipe's contract: env={"OPENCODE_CONFIG": ...}
+        # is an explicit opt-in and SURVIVES, while the same var
+        # merely INHERITED from the parent is gone — tribal knowledge
+        # (issue #60's per-caller recipe) made wholesale
+        LEAN_CFG = "/explicit/lean-opencode.json"
+        agent = Ranger(cwd=".").with_config(
+            lean_env=True, env={"OPENCODE_CONFIG": LEAN_CFG})
+        with self._pinned({"OPENCODE_MCP_SERVERS": "mcp-everything"}), \
+                mock.patch("ranger._engine._Popen",
+                           return_value=fake_run("ok")) as run_mock:
+            agent.ask("hi")
+        child_env = run_mock.call_args.kwargs["env"]
+        assert child_env["OPENCODE_CONFIG"] == LEAN_CFG    # opted in
+        assert "OPENCODE_MCP_SERVERS" not in child_env    # inherited → gone
+
+    def test_lean_cwd_pwd_logic_and_cwd_less_absence(self):
+        # PWD rides the lean base exactly like full inherit mode —
+        # pinned when cwd is set, absent when cwd is None; and a
+        # FALSY lean is today's full-inherit dict, byte for byte
+        with self._pinned():
+            agent = Ranger(cwd="/tmp")
+            assert agent._child_env(lean=True)["PWD"] == "/tmp"
+            assert agent._child_env(lean=False) == {**os.environ,
+                                                    "PWD": "/tmp"}
+            bare = Ranger()
+            child = bare._child_env(lean=True)
+            assert "PWD" not in child
+            assert child == self._curated()
+
+    def test_lean_policy_via_with_config_and_per_call_override(self):
+        # policy + per-call precedence: with_config keeps it, the
+        # per-call value beats the policy ( falsehood opts back out)
+        agent = Ranger(cwd=".")
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen", return_value=fake_run("ok")
+        ) as run_mock:
+            agent.with_config(lean_env=True).ask("hi")
+            assert ("RANGER_TEST_MARKER"
+                    not in run_mock.call_args.kwargs["env"])
+            agent.with_config(lean_env=True).ask("hi", lean_env=False)
+            assert (run_mock.call_args.kwargs["env"]
+                    ["RANGER_TEST_MARKER"] == "inherited")
+
+    def test_lean_failure_is_todays_honest_harness_error(self):
+        # a lean child missing a needed var fails EXACTLY like today —
+        # RangerHarnessError with the CLI's own stderr; no guessing,
+        # no var added behind the caller's back, no full-inherit fallback
+        agent = Ranger(cwd=".").with_config(lean_env=True)
+        with self._pinned(), mock.patch(
+                "ranger._engine._Popen",
+                return_value=fake_run("", stderr="NEEDED_VAR is not set",
+                                      returncode=1)):
+            with pytest.raises(RangerHarnessError) as info:
+                agent.ask("hi")
+        assert "NEEDED_VAR is not set" in str(info.value)
+        assert info.value.capacity is False
+
+    def test_lean_scopes_gate_and_git_to_todays_env(self):
+        # scope mirrors env_deny: gate() (and git plumbing) keep the
+        # full-inherit env even with a lean policy on the agent
+        agent = Ranger(cwd=".").with_config(lean_env=True)
+        with self._pinned(), \
+                mock.patch("ranger.subprocess.Popen") as popen_mock:
+            popen_mock.return_value.communicate.return_value = ("", "")
+            popen_mock.return_value.returncode = 0
+            agent.gate("true")
+            assert popen_mock.call_args.kwargs["env"]["RANGER_TEST_MARKER"] \
+                == "inherited"
+
+    def test_lean_bad_value_refuses_at_the_shared_seam(self):
+        # the bool-policy validation shape (like evidence): non-bool
+        # values refuse EARLY at the seam — per-call AND quote() — and
+        # no spawn ever happens
+        agent = Ranger(cwd=".")
+        with mock.patch("ranger._engine._Popen") as spawn_mock:
+            for bad in ("yes", "truthy-string", 1, 0, [True]):
+                with pytest.raises(ValueError, match="lean_env"):
+                    agent.ask("hi", lean_env=bad)
+                with pytest.raises(ValueError, match="lean_env"):
+                    agent.quote("hi", lean_env=bad)  # seam validates too
+            spawn_mock.assert_not_called()
+        # None (like evidence) and plain bools are accepted spellings
+        with mock.patch("ranger._engine._Popen",
+                        return_value=fake_run("ok")) as ok_mock:
+            agent.ask("hi", lean_env=None)      # None = off, like evidence
+            agent.ask("hi", lean_env=False)
+            assert ok_mock.call_count == 2
+
+    def test_lean_frozen_allowlist_is_named_and_minimal(self):
+        # the curated set is policy: it stays frozen and defended —
+        # widening needs a demonstrated harness need, never a guess
+        from ranger._util import _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES
+        assert _LEAN_ENV_KEYS == ("PATH", "HOME", "LANG", "TERM", "TMPDIR",
+                                  "SHELL", "USER", "LOGNAME")
+        assert _LEAN_ENV_PREFIXES == ("LC_",)
+        # and nothing OPENCODE_*/MCP-ish is anywhere in the family
+        assert not any(k.startswith("OPENCODE_") for k in _LEAN_ENV_KEYS)
+
+    def test_session_free_environ_helper_unaffected_by_lean(self):
+        # the #60 test helper stays a session-only pin: composed with
+        # a lean run the child sees the curated base of the pinned
+        # env — and no session identity either way
+        agent = Ranger()
+        with session_free_environ():
+            with self._pinned():
+                child = agent._child_env(lean=True)
+            assert "OPENCODE_SESSION_ID" not in child
+            assert child == self._curated()
     """issue #60: the harness's own session-identity vars
     (SESSION_ENV_STRIP = OPENCODE_SESSION_ID today) NEVER reach the
     spawned child — inherited or smuggled via an explicit env= overlay.

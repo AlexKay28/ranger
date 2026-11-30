@@ -22,7 +22,7 @@ _RUN_KEYS = (
     "model", "timeout", "auto", "session", "agent", "mode", "title", "thinking",
     "pretty", "memory", "skills", "effort", "stats", "backend", "memory_budget",
     "retries", "env", "allow", "deny", "dry_run", "skills_budget",
-    "evidence", "env_deny", "run_log",
+    "evidence", "env_deny", "run_log", "lean_env",
 )
 
 # Quote/clip lengths (chars) — one named place per frozen number, so an
@@ -54,6 +54,40 @@ RECALL_MSG_OVERHEAD = 16
 # EngineMixin._child_env. Deliberately minimal: add a name here ONLY
 # when the parent's runtime demonstrably sets it for session binding.
 SESSION_ENV_STRIP = ("OPENCODE_SESSION_ID",)
+
+# The curated LEAN child-env allowlist (issue #61): exactly what a CLI
+# harness (opencode/codex/pi/claude/openhands and the shells they
+# spawn) needs to RUN — nothing any harness merely LIKES. Each entry
+# defended:
+#   PATH     — exec the CLI binary and every tool it spawns
+#   HOME     — the runtime's default config/state/cache home
+#              (~/.config, ~/.local/share; the XDG defaults derive
+#              from HOME, so an XDG_* override is a want, not a need)
+#   LANG     — the child's default locale; without it tools can fall
+#              back to POSIX/ASCII and garble non-ASCII text
+#   LC_*     — handled as a FAMILY (prefix match below): glibc reads
+#              any LC_* name (LC_ALL, LC_CTYPE, even an exotic
+#              LC_FOO) to switch locale categories, so the family is
+#              forwarded whole rather than by exact name
+#   TERM     — harnesses and their tools query it even headless
+#              (a missing TERM trips readline/tui initializers)
+#   TMPDIR   — temp-file scratch space
+#   SHELL    — shells/agents read $SHELL for their spawn default
+#   USER
+#   LOGNAME  — process identity tools echo back in reports/diffs
+# Deliberately OUT: OPENCODE_* and every other session/plugin/MCP-ish
+# name (stripping the inherited-config fleet multiplier IS the point —
+# the explicit opt-in channel for a needed extra var is env=), API
+# tokens (env= can add them per call), XDG_* (HOME covers defaults),
+# COLUMNS/LINES and other terminal furniture. If a real use case
+# breaks, the caller adds the var via env= — the frozen list is the
+# 0.11.0 default-flip candidate (issue #61), so it stays minimal and
+# defended, never widened behind the caller's back.
+_LEAN_ENV_KEYS = ("PATH", "HOME", "LANG", "TERM", "TMPDIR", "SHELL",
+                  "USER", "LOGNAME")
+# locale family names matched by PREFIX: all LC_* pass (documented
+# family semantics — see _LEAN_ENV_KEYS above)
+_LEAN_ENV_PREFIXES = ("LC_",)
 
 # Capacity-crash classification (issue #60): returncode -6 is SIGABRT
 # — a Bun/JSC abort on a failed allocation under a memcg limit — and
