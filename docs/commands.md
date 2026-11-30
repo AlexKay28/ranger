@@ -189,9 +189,11 @@ agent.do("rename all *.txt in data/ to *.md")
 
 ### `edit(file, instruction) -> str`
 Make one bounded change to one existing file. The prompt pins its absolute
-path and forbids other filesystem changes; ranger also verifies that target's
-mtime changed before returning the agent report. Use `do()` for free-roaming
-work across files.
+path and forbids other filesystem changes; ranger also verifies the
+target's content (SHA-256 digest before and after the run — issue #48)
+actually changed before returning the agent report — a touch-only or
+identical rewrite is refused honestly, never mistaken for a change.
+Use `do()` for free-roaming work across files.
 
 ```python
 agent.edit("src/parser.py", "Handle empty input with a clear error")
@@ -315,7 +317,8 @@ same mechanical post-check.
 
 ### `edit_async(file, instruction, **ov) -> str`
 Async twin of `edit`; raises `RangerError` if the single target file was
-not modified during the run, same mtime post-check.
+not modified during the run — same SHA-256 content-digest post-check as
+`edit()` (issue #48), not a filesystem-clock heuristic.
 
 ### `check_async(condition, **ov) -> bool`
 Async twin of `check`; the strict YES/NO verdict grammar is shared with the

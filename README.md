@@ -68,12 +68,14 @@ print(agent.ask("say ok"))
 ```
 
 Runnable applications live in [examples/](examples/): quickstart, model
-discovery, a full agentic loop, a self-hosted project-growth loop, plus three
-small day-to-day recipes — repair a red test command, independently review a
-local diff before merge, review one file, and draft release notes from git
-history. They are organized by use case in the
+discovery, a full agentic loop, a self-hosted project-growth loop, plus
+day-to-day recipes — repair a red test command, independently review a
+local diff before merge, review one file, draft release notes from git
+history, compose an async repair loop with other awaited work, fan out
+independent bounded loops in one par_map, and leave a durable JSONL audit
+trail of what ran. They are organized by use case in the
 [examples index](examples/README.md): getting started, code work, monitoring,
-multi-agent, backends, and no-model dummy runs.
+agent reasoning, multi-agent, backends, and no-model dummy runs.
 
 Live progress: each command draws a morphing line on stderr while it runs
 (`⠹ search · TODO items in this repo · 00:03`) and settles as
@@ -118,17 +120,26 @@ Spend control is layered: `quote()` previews a run before you pay (zero
 model calls), `token_budget=` on `until()`/`resolve()` stops a loop the
 moment the ledger crosses the line (red result carries
 `budget_exhausted: True` — never a fabricated success), and
-`agent.costs` reports what everything actually cost. See
-`examples/monitoring/cost_control.py` for the full recipe.
+`agent.costs` reports what everything actually cost. For durable evidence
+of WHAT ran, add an opt-in `run_log="session.jsonl"` policy
+(`with_config(run_log=...)`) — one honest JSONL record per completed run
+and gate evaluation, prompt digested (never the text). See
+`examples/monitoring/cost_control.py` for the full recipe, and
+`examples/monitoring/audit_trail.py` for the audit trail.
 
 Each call is one fresh headless `opencode run` in the agent's working directory
 (`cwd=`), with permissions auto-approved so it can actually touch the filesystem.
 Pass `session="..."` to share context between calls, `model=` to pick any
 `provider/model` ID from `opencode models`. Independent calls can overlap —
 async twins (`agent.ask_async`, `do_async`, `search_async`, `write_async`,
-`edit_async`, `check_async`) and `agent.par_map(calls, max_concurrency=8)`
-fan out over bounded-concurrency subprocesses with the identical contracts;
-the sync methods stay the primary API.
+`edit_async`, `check_async`, and the loop twins `until_async`/`resolve_async`)
+and `agent.par_map(calls, max_concurrency=8)` fan out over
+bounded-concurrency subprocesses with the identical contracts — result
+dicts byte-identical to the sync loops, and par_map's loop vocabulary
+(`{"method": "until", "kwargs": {"gate_cmd": ...}}`) fans out whole bounded
+loops, one result slot per spec; the sync methods stay the primary API.
+See `examples/code-work/async_loop.py` and
+`examples/code-work/par_map_loops.py`.
 
 ## Safety rails
 
@@ -144,8 +155,11 @@ agent.do("refactor the parser")                         # enforced for real
 
 `deny` is checked first and always wins; `edit`/`write` targets are checked
 before any subprocess spawns; `do()` requires a git-verifiable cwd when rails
-are active and audits `git status` against them after the round. Pair rails
-with `snapshots=True`/`rollback()` to make violations recoverable.
+are active and audits the `git status` delta against them after the round —
+deletions included (deleting a denied path is as much a violation as
+creating one). `edit()` verifies its target's bytes actually changed
+(SHA-256 content digest), so a touch-only or identical rewrite is refused.
+Pair rails with `snapshots=True`/`rollback()` to make violations recoverable.
 
 ## Model discovery & configuration
 
@@ -171,8 +185,8 @@ name like "build"/"plan"), `title`, `thinking`. Unknown keywords raise
 `TypeError` so typos fail loudly.
 
 See [docs/commands.md](docs/commands.md) for the full command catalog —
-15 methods at three maturity tiers: what's shipped, what's next, and
-what needs bigger machinery (gates, retries, safety rails) —
+every method shipped, tiered by job (core commands, async twins & par_map,
+snapshots & rollback, multi-agent interactions, the repair tier) —
 [docs/API.md](docs/API.md) for the complete, per-setting API reference
 (kept mechanically in sync with the code by the test suite), and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for a high-level tour of

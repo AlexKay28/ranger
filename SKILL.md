@@ -24,9 +24,9 @@ it returns. Python, not an agent runtime, owns the control flow.
 |---|---|---|
 | Open-ended answer or one small plan | `ask(prompt)` | A custom chat loop |
 | Make a filesystem change | `do(goal)` | A claim that a change happened |
-| Change one existing file only | `edit(file, instruction)` | `do()` free rein |
+| Change one existing file only | `edit(file, instruction)` — the target's bytes must actually change (content digest, not mtime): a touch or identical rewrite is an honest `RangerError` | `do()` free rein |
 | Deterministic acceptance | `gate(shell_command)` | An agent's opinion |
-| Bound or preview a mutation | `allow=[globs]` / `deny=[globs]` / `dry_run=True` (per call or `with_config(dry_run=True)` policy; deny wins; pure-Python path predicates) | prompt instructions as "safety" (law-4 laundering) |
+| Bound or preview a mutation | `allow=[globs]` / `deny=[globs]` / `dry_run=True` (per call or `with_config(dry_run=True)` policy; deny wins; pure-Python path predicates; a round's deletions judge like its creations — deleting a denied path is a violation) | prompt instructions as "safety" (law-4 laundering) |
 | Recoverable mutation | `snapshot(tag=...)` before, `rollback(tag)` after — or `until(..., rollback_on_fail=True)` / `fix(..., rollback_on_fail=True)` | `git checkout` hand-rolled; hoping nothing breaks |
 | Produce one document | `write(task, path=...)` | Parsing prose for a filename |
 | Read-only codebase findings | `search(goal)` / `summarize(file)` / `read(file, question)` / `trace(symbol)` / `test()` / `lint()` / `diagnose(error)` / `critique(file_or_diff)` / `extract(goal, keys=[...])` (typed JSON rows) | `do()` |
@@ -77,6 +77,12 @@ an exit-code boolean and does not call a model.
   exception class on errors, and the per-run `costs_delta`. Off by
   default: zero behavior change, zero filesystem effects. A missing
   parent directory refuses with `RangerError` — ranger never creates it.
+  Turn it on BEFORE the long session starts: records exist only for runs
+  made under the option, so a trail configured after the fact is
+  honestly partial. Line up `with_config(run_log=...)` with
+  `costs_reset()` at session start and you have the full picture —
+  durable WHAT-ran evidence plus scoped spend — without touching the
+  loop code.
 - `token_budget=N` on `until()`/`resolve()` bounds a loop by SPEND as
   well: the ledger is charged before every round (metric frozen at loop
   entry — real tokens when the backend reports them, else chars/4). The
@@ -124,6 +130,10 @@ Use the smallest fitting pattern:
 - `verify_claims(list_of_claims)` — one run, a PASS/FAIL/UNCERTAIN table;
   claims stay unverifiable statements until checked against the repo.
 - `challenge(other, claim=..., rounds=1)` — adversarial evidence check.
+  `survived` is tri-state: `True` only when attacks ran and every one was
+  withdrawn, `False` on any sustained attack or concession, `None` when
+  there is no verdict (interrupted, or no attack ever ran — the result
+  then says so with `no_attacks: True`). Never read `None` as survival.
 - `refine_with(critic, goal, max_iter=2)` — do → review → revise.
 - `ranger.debate(a, b, topic, judge=...)` — surface factual disagreements;
   the judge digests evidence and never crowns a winner.
@@ -157,9 +167,17 @@ frozen prompts byte-identical to the sync commands). The par_map
 vocabulary includes the bounded loop twins: `{"method": "until",
 "args": [goal], "kwargs": {"gate_cmd": ...}}` fans out whole
 `until_async`/`resolve_async` loops, one result dict per spec (`fix`
-has no async twin and stays out). Cancelling kills the
-CLI subtree (POSIX: the whole process group; on Windows only the direct
-child). The sync methods stay the primary API — no streaming, no chat.
+has no async twin and stays out) — spec-time budget validation means
+a bad `max_iter` refuses before a single harness spawns. Cancelling
+kills the CLI subtree (POSIX: the whole process group; on Windows only
+the direct child), and a cancelled loop twin surfaces as the same
+`KeyboardInterrupt`-with-partial-state the sync path raises — nothing
+claimed complete, paid-for rounds survive in the message.
+Railed `do_async` runs serialize **one at a time per agent** (a
+`with_config` clone shares the lock; two Rangers on one repo do NOT
+serialize — point them at disjoint `allow` globs), while every
+non-railed twin and the ask/gate rounds of loop twins overlap freely.
+The sync methods stay the primary API — no streaming, no chat.
 
 ## Contributing to this repository
 
@@ -197,7 +215,11 @@ two false-greens caught). Follow them when a ranger loop does real work.
   task N's completed report ("already done"), wasting iterations on
   self-doubt. Isolate: `agent.ask(..., memory=False)`, a fresh `Ranger()`,
   `snapshot(tag=...)` before and `rollback(tag)` after each task, or check
-  the cost with `quote()` first. Bound the accumulated snapshot refs between
+  the cost with `quote()` first. Loop rounds are safe to run memoryless:
+  every `until()`/`resolve()` round's `do()` carries the complete goal
+  plus the planned step (and the previous gate's diagnostics on
+  retries), so `memory=False` strips recall, never the contract.
+  Bound the accumulated snapshot refs between
   tasks with `snapshots_prune(keep=5)` — it deletes only helper hidden
   refs, never your working tree.
 - **Verify even PASSes.** After a loop claims `achieved`, re-check the
@@ -256,11 +278,17 @@ See [examples/README.md](examples/README.md) for runnable recipes:
 
 - `examples/code-work/fix_failing_tests.py` — bounded repair with a real test
   command as the gate.
+- `examples/code-work/async_loop.py` — the `until_async` twin next to other
+  awaited work; same honesty contract as the sync loop.
+- `examples/code-work/par_map_loops.py` — fan out independent bounded loops
+  with the par_map loop vocabulary; one result slot per loop.
 - `examples/code-work/recoverable_change.py` — snapshot tag -> rail a `do()` ->
   red gate means rollback restores every touched path.
 - `examples/code-work/simple_code_review.py` — one file, one strict verdict.
 - `examples/monitoring/cost_control.py` — `quote()` before paying, then
   `agent.costs` for what it actually cost.
+- `examples/monitoring/audit_trail.py` — the opt-in `run_log` JSONL audit:
+  one honest record per completed run and gate evaluation.
 - `examples/monitoring/project_health.py` — read-only health snapshot.
 - `examples/multiagent/multi_agent.py` — all collaboration patterns.
 - `examples/dummy/mechanical_gates.py` — no model or login required.
