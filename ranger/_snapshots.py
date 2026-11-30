@@ -82,13 +82,21 @@ class SnapshotMixin:
             agent.rollback("before-refactor")
         """
         root = self._repo_root("snapshot()")
-        self._snap_seq += 1
+        # law 5, issue #49: ALL tag validation runs BEFORE the sequence
+        # advance — a refused call (bad regex, duplicate) must leave
+        # _snap_seq byte-identical, or the next auto tag jumps (a
+        # phantom "snap-3" after "snap-1") and _auto_snapshot's
+        # pre-do-N names skip numbers. The auto name is computed from
+        # _snap_seq + 1 WITHOUT advancing, validated like any explicit
+        # tag, and only a call that will actually snapshot consumes a
+        # number — successful-call numbering is unchanged.
         if tag is None:
-            tag = f"snap-{self._snap_seq}"
+            tag = f"snap-{self._snap_seq + 1}"
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", tag or ""):
             raise ValueError(f"invalid snapshot tag: {tag!r}")
         if any(s["tag"] == tag for s in self.snapshot_log):
             raise ValueError(f"snapshot tag already used: {tag!r}")
+        self._snap_seq += 1
         # the REAL git dir, not root/.git: in a linked worktree .git is a
         # FILE, and the temp index would land outside the repository
         git_dir = self._git("rev-parse", "--absolute-git-dir").strip()

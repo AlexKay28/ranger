@@ -166,6 +166,73 @@ class TestSnapshot:
                 with pytest.raises(ValueError, match="invalid snapshot tag"):
                     agent.snapshot(bad)
 
+    def test_refused_bad_tag_leaves_no_phantom_sequence_state(self):
+        # issue #49: a refused call ran `self._snap_seq += 1` BEFORE the
+        # tag checks, so the next auto tag jumped (snap-3 after one ok
+        # call) — a doomed call leaving state behind is a law-5 bug.
+        agent = Ranger(cwd="/repo")
+        fake = FakeGit()
+        with mock.patch(f"{RANGER_MOD}.run", side_effect=fake):
+            agent.snapshot("ok")
+            with pytest.raises(ValueError, match="invalid snapshot tag"):
+                agent.snapshot("bad tag!")
+            nxt = agent.snapshot()          # auto-named
+        assert nxt["tag"] == "snap-2"       # pre-fix: "snap-3"
+        assert [s["tag"] for s in agent.snapshot_log] == ["ok", "snap-2"]
+
+    def test_refused_duplicate_tag_leaves_no_phantom_sequence_state(self):
+        agent = Ranger(cwd="/repo")
+        fake = FakeGit()
+        with mock.patch(f"{RANGER_MOD}.run", side_effect=fake):
+            agent.snapshot("t1")
+            agent.snapshot("t2")
+            with pytest.raises(ValueError, match="already used"):
+                agent.snapshot("t1")         # duplicate refused
+            nxt = agent.snapshot()
+        assert nxt["tag"] == "snap-3"        # as if the refusal never ran
+        assert [s["tag"] for s in agent.snapshot_log] == ["t1", "t2",
+                                                          "snap-3"]
+
+    def test_refused_auto_tag_duplicate_leaves_no_phantom_sequence_state(self):
+        # the auto name itself can collide (a pre-registered "snap-1"):
+        # the refusal must not consume the number either
+        agent = Ranger(cwd="/repo")
+        agent.snapshot_log.append({"tag": "snap-1", "sha": "S",
+                                   "tree": "T", "time": 0.0})
+        fake = FakeGit()
+        with mock.patch(f"{RANGER_MOD}.run", side_effect=fake):
+            with pytest.raises(ValueError, match="already used"):
+                agent.snapshot()             # would auto-name "snap-1"
+            mine = agent.snapshot("mine")
+            nxt = agent.snapshot()
+        assert mine["tag"] == "mine"
+        assert nxt["tag"] == "snap-2"        # pre-fix: "snap-3"
+
+    def test_successful_numbering_is_byte_identical_to_the_old_order(self):
+        # pin of the SUCCESS path: ok, ok2, auto — exactly today's tags
+        agent = Ranger(cwd="/repo")
+        fake = FakeGit()
+        with mock.patch(f"{RANGER_MOD}.run", side_effect=fake):
+            a = agent.snapshot("ok")
+            b = agent.snapshot("ok2")
+            c = agent.snapshot()
+            d = agent.snapshot()
+        assert [a["tag"], b["tag"], c["tag"], d["tag"]] == [
+            "ok", "ok2", "snap-3", "snap-4"]
+
+    def test_auto_snapshot_numbering_unchanged_after_a_refused_call(self):
+        # _auto_snapshot names pre-do-{_snap_seq + 1}: a refused
+        # snapshot() earlier must not skip the first do() round's number
+        agent = Ranger(cwd="/repo", snapshots=True)
+        fake = FakeGit()
+        with mock.patch(f"{RANGER_MOD}.run", side_effect=fake):
+            with pytest.raises(ValueError, match="invalid snapshot tag"):
+                agent.snapshot("bad tag!")
+        fake2 = FakeGit(agent_replies=["did it\n"])
+        with harness_and_git(fake2):
+            assert agent.do("fix things") == "did it"
+        assert [s["tag"] for s in agent.snapshot_log] == ["pre-do-1"]
+
     def test_temp_index_env_inherits_child_env_defaults(self):
         # audit A, the hollow test made real: cwd=None + no overlay →
         # _child_env() is None, and the OLD spread handed git an env
