@@ -312,6 +312,14 @@ class SnapshotMixin:
         staged; a rename counts BOTH its sides, #25). `message=None`
         uses a marked default so agent commits
         are identifiable in `git log`.
+
+        commit() has its OWN rails (a single repo-wide paths-only
+        capture judged against the predicates — no baseline/delta, so
+        it does not share `do`'s issue-#47 deleted-untracked sight):
+        that is honest, because a DELETED untracked file was never in
+        the index and `git add -A` has nothing to stage for it — a
+        vanished untracked path cannot be committed, so there is no
+        deletion-delta to check here.
         """
         effective_allow = _normalize_patterns(
             "allow", allow if allow is not None else self.allow)

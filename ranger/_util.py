@@ -179,6 +179,29 @@ def _porcelain_paths_z(out: str) -> "list[str]":
     return list(_porcelain_changed_z(out))
 
 
+def _rails_delta_z(baseline: "dict[str, str]",
+                   post: "dict[str, str]") -> "dict[str, str]":
+    """The post-run records' DELTA vs the pre-run baseline (issue #25).
+
+    A path counts as touched by the round when it is NEW to the
+    baseline, or when its XY status pair CHANGED vs its baseline
+    entry. Deletions count too (issue #47): a baseline path captured
+    as `??` (untracked) that is ABSENT from the post-run records was
+    DELETED by the round — its record simply vanished, so key-diffing
+    the two maps is the only way the rails can see it. Only untracked
+    baseline entries get that lift: a deleted TRACKED file keeps a
+    ` D` record in the post-run map, so the XY-change rule above
+    already judges it — lifting it too would double-count the path.
+    Both arguments are `{path: XY}` maps from `_porcelain_changed_z`.
+    """
+    delta = {p: xy for p, xy in post.items()
+             if baseline.get(p) != xy}
+    for p, xy in baseline.items():
+        if xy == "??" and p not in post:
+            delta[p] = xy        # deleted by the round: judged as touched
+    return delta
+
+
 class RangerError(RuntimeError):
     """Raised when the underlying opencode run fails."""
 
