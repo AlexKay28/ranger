@@ -42,7 +42,7 @@ from pathlib import Path
 
 from ._util import (DEFAULT_MODEL, _LOG, _Spinner, _normalize_patterns,
                     RangerError, RangerTimeout, RangerHarnessError,
-                    RangerCapacityError)
+                    RangerCapacityError, is_infra_failure)
 from ._contracts import _ASYNC_TWIN_METHODS, _MEMORY_BUDGET, _BOARD_BUDGET
 from ._backends import (_Backend, _BACKEND_CLASSES, backends,
                         register_backend)
@@ -56,8 +56,8 @@ from ._commands import CommandsMixin
 from ._engine import EngineMixin
 
 __all__ = ["Ranger", "RangerError", "RangerTimeout", "RangerHarnessError",
-           "RangerCapacityError", "DEFAULT_MODEL", "register_backend",
-           "backends", "debate", "Board"]
+           "RangerCapacityError", "is_infra_failure", "DEFAULT_MODEL",
+           "register_backend", "backends", "debate", "Board"]
 __version__ = "0.11.0"
 
 # One-time staleness warning guard: a process that resolves a run to the
@@ -150,13 +150,14 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
         retries: how many times to re-attempt a failed run when the
             failure is transport-class (`RangerTimeout` — the run
             exceeded its timeout, or `RangerHarnessError` — the CLI is
-            missing or exited unexpectedly). Capacity-class crashes
-            (`RangerHarnessError.capacity` — SIGABRT / thread or
-            resource exhaustion, issue #60) sleep a fixed escalating
-            backoff (2.0 → 8.0 → 30.0 s) before each respawn; every
-            other failure respawns instantly. Prompt-contract failures
-            (plain `RangerError`) never retry and raise immediately.
-            Default 0.
+            missing or exited unexpectedly). Infra-classified failures
+            (`ranger.is_infra_failure(exc)` — issue #72: capacity
+            crashes `.capacity` from issue #60, ECONNRESET-class
+            transport resets `.transport`, and `RangerTimeout`) sleep
+            a fixed escalating backoff (2.0 → 8.0 → 30.0 s) before
+            each respawn; every other failure respawns instantly.
+            Prompt-contract failures (plain `RangerError`) never
+            retry and raise immediately. Default 0.
         env: optional dict of environment variables merged over the fully
             inherited `os.environ` for the child CLI process (extend, never
             replace). `None` (default) means the child inherits everything

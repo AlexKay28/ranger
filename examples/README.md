@@ -21,6 +21,7 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `async_loop.py` | The `until_async` twin composed with other awaited work; same honesty contract | <= 2 rounds + gate |
 | | `par_map_loops.py` | Fan out independent bounded loops (until/resolve) via par_map's loop vocabulary | sum of loops |
 | | `fleet_sizing.py` | Size a cgroup-limited fleet BEFORE launching it: safe concurrency ≈ memcg limit ÷ per-runner RSS (0 agent calls) | **0** |
+| | `infra_resilience.py` | Issue-#72 recipe: classify failures via `ranger.is_infra_failure()` (infra vs substantive), pace infra retries on the documented schedule, skip only on 2 consecutive judged rejects, abort with a one-line machine-readable JSON marker (fake harness, 0 agent calls) | **0** |
 | [`monitoring/`](monitoring/) | `project_health.py` | Read-only test status, actionable risks, telemetry | 1 + gate |
 | | `controls.py` | Gates, checks, bounded loops, stats, modes, skills, context | ~6 |
 | | `cost_control.py` | `quote()` a run before paying, trim recall, read `agent.costs` | 2 + quote (free) |
@@ -54,6 +55,11 @@ python examples/code-work/par_map_loops.py /path/to/project
 
 # size a cgroup-limited fleet before launching it (0 agent calls)
 python examples/code-work/fleet_sizing.py 1024 120
+
+# the issue-#72 resiliency pattern, offline: infra vs substantive at
+# wave scale; classify with ranger.is_infra_failure(), abort with a
+# one-line JSON marker (0 agent calls — fake harness)
+python examples/code-work/infra_resilience.py
 
 # independent read-only lookups overlapping via par_map
 python examples/backends/parallel_search.py "where is usage documented"
