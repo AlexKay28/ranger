@@ -272,7 +272,7 @@ class SnapshotMixin:
         `git for-each-ref --sort=creatordate` on the one namespace:
         each ref's own commit records when `snapshot()` created it.
         Refs elsewhere in the repository are never listed — the prefix
-        match keep the prune target set ranger-owned, no matter what
+        match keeps the prune target set ranger-owned, no matter what
         for-each-ref was asked to show.
         """
         listing = self._git("for-each-ref", "--format=%(refname)",

@@ -9,14 +9,14 @@ import uuid
 from pathlib import Path
 
 from ._util import (RangerError, RangerTimeout, RangerHarnessError,
-                    _LOG, _RUN_KEYS, APPROX_CHARS_PER_TOKEN,
+                    _RUN_KEYS, APPROX_CHARS_PER_TOKEN,
                     SLUG_CLIP, UUID_HEX_CLIP)
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import (_ASYNC_TWIN_METHODS,
                          _do_prompt, _edit_prompt, _write_prompt,
                          _search_prompt, _check_prompt,
-         _plan_prompt,
+                         _plan_prompt,
                          _extract_prompt, _parse_extract_answer,
                          _parse_check_verdict)
 
