@@ -30,15 +30,20 @@ by side. Accepts any of `model`, `timeout`, `auto`, `session`, `agent`,
 `mode`, `title`, `thinking`, `pretty`, `memory`, `memory_budget`, `skills`,
 `effort`, `stats`, `backend`, `retries`, `env`, `allow`, `deny`, `dry_run`,
 `skills_budget`, `evidence`, `env_deny`, `run_log`, `lean_env`,
-`child_limits`, `capacity_check`, `board`, `board_name`, `board_budget` —
+`child_limits`, `capacity_check`, `board`, `board_name`, `board_budget`,
+`idempotent_effectful` —
 every per-call run option — plus `cwd` (agent identity). Unknown keys raise
 `TypeError`; the policy-only set `skills_budget`/`evidence`/`env_deny`/
 `run_log`/`lean_env`/`child_limits`/`capacity_check`/`board`/`board_name`/
-`board_budget` has no constructor keyword, so `with_config` is its
+`board_budget`/`idempotent_effectful` has no constructor keyword, so
+`with_config` is its
 only policy path
 (`run_log=<jsonl path>` turns on the append-only audit trail: one honest
 record per completed run and gate — see the Run audit log section of
-docs/API.md; `board=<ranger.Board>` + `board_name=` attach an agent to a
+docs/API.md; `idempotent_effectful=True` turns on the run_log-backed
+replay guard for retried write/edit/transform runs — see the
+Idempotent effectful retries section of docs/API.md; `board=<ranger.Board>`
++ `board_name=` attach an agent to a
 shared board — usually via `board.attach(agent, name=...)`, which is this
 exact call — and `board_budget=4000` caps the read-back block; see the
 Multi-agent tier of this catalog and the Shared board section of
@@ -76,6 +81,13 @@ Pre-spawn capacity sensing: `capacity_check={"memory_pct": 90.0,
 reads the process's OWN cgroup v2 usage/limit before any spawn and
 refuses with `RangerCapacityError` when usage is already past the
 threshold — see the Pre-spawn capacity sensing section of docs/API.md.
+Idempotent effectful retries: `idempotent_effectful=True` (per-call or
+`with_config(idempotent_effectful=True)`, bool, default False) with a
+`run_log` active makes a retried `edit()`/`write()`/`transform()` run
+verify the failed attempt's work against the audit log BEFORE
+re-spawning: already landed → honest already-applied no-op, externally
+changed mid-retry → loud double-apply refusal — see the Idempotent
+effectful retries section of docs/API.md.
 Targeted edits are checked before any subprocess spawns; `do()` probes
 git-verifiability up front, snapshots the pre-run `git status`, and
 audits only the DELTA of that snapshot (paths new to it, or whose XY

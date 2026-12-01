@@ -85,8 +85,11 @@ class TestOffByDefault:
         assert agent.board is None and agent.board_name is None
 
     def test_run_keys_grew_by_exactly_the_board_trio(self):
+        # issue #74 added `idempotent_effectful` after the board trio —
+        # pinned as the same kind of additive growth, nothing else rides along
         assert set(_RUN_KEYS) == _BASE_RUN_KEYS | {
-            "board", "board_name", "board_budget"}
+            "board", "board_name", "board_budget",
+            "idempotent_effectful"}
 
     def test_composed_prompt_is_byte_identical_to_no_board_run(self):
         """The board block contributes exactly '': the pre-#68

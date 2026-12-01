@@ -11,14 +11,16 @@ from pathlib import Path
 from ._util import (RangerError, RangerTimeout, RangerHarnessError,
                     _RUN_KEYS, APPROX_CHARS_PER_TOKEN,
                     SLUG_CLIP, UUID_HEX_CLIP)
-from ._runlog import (append_run_log, append_run_log_best_effort,
-                      costs_delta, digest_prefix, utc_now_iso)
-from ._contracts import (_ASYNC_TWIN_METHODS,
+from ._runlog import (SHA_PREFIX, append_run_log, append_run_log_best_effort,
+                      costs_delta, digest_prefix, utc_now_iso,
+                      target_digest)
+from ._contracts import (_ASYNC_TWIN_METHODS, _EFFECT_OV_KEY,
                          _do_prompt, _edit_prompt, _write_prompt,
                          _search_prompt, _check_prompt,
                          _plan_prompt,
                          _extract_prompt, _parse_extract_answer,
                          _parse_check_verdict)
+from ._effect import effect_payload
 
 from ._backends import _BACKEND_CLASSES  # noqa: E402 (runs reference it)
 
@@ -302,6 +304,11 @@ class CommandsMixin:
         # instance-blind dry_run was the divergence: the postcheck saw
         # False while with_config(dry_run=True) made the run read-only —
         # the same resolution as _resolve_safety keeps them in sync
+        # issue #74: register the effect identity for THIS run via the
+        # ONE factory (`_effect.effect_payload`; see _runlog's digest
+        # family — None baseline = honest absence, never a fake)
+        ov[_EFFECT_OV_KEY] = effect_payload(
+            "write", out, prompt, target_digest(out), dry)
         return {"prompt": prompt, "out": out, "dry_run": dry}
 
     @staticmethod
@@ -351,8 +358,8 @@ class CommandsMixin:
         `{"file", "report"}` on success or `{"file", "error"}` on
         failure — a sibling's failure never stops the batch. Runs at
         most `max_files` matched files (sorted); safety rails
-        (allow/deny) and `dry_run` apply to every file exactly as in
-        `edit()`.
+        (allow/deny) and `dry_run` apply to every file exactly as in `edit()`;
+        `idempotent_effectful` (issue #74) protects per matched file only.
 
             agent.transform("src/**/*.py", "add the module docstring",
                             max_files=20)
@@ -392,6 +399,13 @@ class CommandsMixin:
         in the working directory. Returns its final report. With
         `Ranger(snapshots=True)` a best-effort git snapshot is taken
         first, making the round recoverable via `rollback()`.
+
+        Honest limitation (issue #74): do() names no single target,
+        so the `idempotent_effectful` replay guard cannot prove a
+        retried do() round's work — retried do()s keep today's
+        at-least-once behavior, and its run_log records carry the
+        three digest fields as honest absence markers (`None`).
+        Protection is documented as inapplicable, never faked.
         """
         self._validate_ov(ov)  # keys AND values fail BEFORE probe/snapshot
         allow, deny, dry, root, baseline = self._guard_do(ov)
@@ -428,7 +442,11 @@ class CommandsMixin:
         self._auto_snapshot("pre-edit")
         # same fix as write(): dry_run resolves instance-first via
         # _resolve_safety — per-call still wins, the postcheck agrees
-        return {"prompt": _edit_prompt(target, instruction),
+        prompt = _edit_prompt(target, instruction)
+        # issue #74: the effect identity — ONE factory, `_effect.effect_payload`
+        ov[_EFFECT_OV_KEY] = effect_payload("edit", target, prompt,
+                                            before.hex()[:SHA_PREFIX], dry)
+        return {"prompt": prompt,
                 "target": target, "before": before, "dry_run": dry}
 
     @staticmethod

@@ -19,6 +19,20 @@ _PURE_LABELS = frozenset({"check", "critique", "diagnose", "extract", "lint",
 # bounded loop twins (`until`, `resolve`, issue #19) joined the vocabulary
 # in #20 — `fix` deliberately stays OUT (like `attempt`/`refine_with`, it
 # has no async twin to dispatch to).
+# issue #74 — the internal ov key the write/edit spec seams stash
+# their effect identity under, and the effectful label set. PRIVATE
+# API: never a documented per-call option; _effect_replay_check and
+# the run-record seam are the only readers (validated blind at the
+# shared options seam, so a caller passing it cannot tint records).
+_EFFECT_OV_KEY = "_effect"
+
+# The labels whose runs can touch the caller's world (issue #74):
+# do (free-form work — one honest-absence case: no single target),
+# edit and write (one named file target — replay-verifiable). Every
+# other label is a fact/dialogue command whose runs never mutate, so
+# their run_log records keep today's exact key set.
+_EFFECT_LABELS = frozenset({"do", "edit", "write"})
+
 _ASYNC_TWIN_METHODS = frozenset({"ask", "do", "write", "edit", "search",
                                  "check", "until", "resolve"})
 

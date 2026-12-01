@@ -256,6 +256,14 @@ two false-greens caught). Follow them when a ranger loop does real work.
 - **Budget `retries` for blips, not config.** Auth/token failures are
   transport-class too: `retries` will re-attempt a permanently failing
   model and burn tokens. Fix expired credentials; don't retry them.
+- **Make retried edits idempotent — run_log-backed, opt-in.** A timed-out
+  edit() usually already wrote the file; the re-spawn re-applies it.
+  `with_config(idempotent_effectful=True, run_log="audit.jsonl")` makes
+  each retry verify the failed attempt's recorded digests first:
+  already landed → honest "[ranger already-applied]" no-op, target
+  changed externally → loud refusal. No run_log, no protection (and
+  `do()` has no single target — documented-unprotected). Details in
+  docs/API.md "Idempotent effectful retries".
 - **In your wave loops, branch infra vs. substantive with one check.**
   `ranger.is_infra_failure(exc)` answers "retryable pressure, never
   the content's fault" — capacity crashes, ECONNRESET-class transport
