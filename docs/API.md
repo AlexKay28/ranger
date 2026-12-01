@@ -44,6 +44,7 @@ pointed the agent.
 | `ranger.RangerHarnessError` | exception | Subclass of `RangerError`; the harness CLI is missing, could not be spawned, exited with an unexpected failure, or (opencode stats mode; codex always) produced output whose event schema matched nothing (schema drift). `.capacity` is True when the failure signature is environment pressure (issue #60: SIGABRT `exit -6`, thread/resource-exhaustion stderr); `.transport` is True when stderr names a provider-side connection reset (issue #72: ECONNRESET and its phrasings). One check for both: `ranger.is_infra_failure()` — see [Errors](#errors). |
 | `ranger.RangerCapacityError` | exception | Subclass of `RangerError` (NOT of `RangerHarnessError`); the opt-in `capacity_check` policy (issue #63) measured the process's own cgroup v2 past the caller's threshold and refused the run BEFORE any spawn — a distinct pre-spawn failure that never counts as a model failure and is never retried. The message carries the measured numbers (current, max, percentage) plus a sizing suggestion — see [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing) and [Errors](#errors). |
 | `ranger.is_infra_failure(exc)` | function | ONE caller-side check: True when the exception is an INFRA failure — retryable pressure, never a verdict about the content (issue #72). True for `RangerHarnessError.capacity` / `.transport`, `RangerTimeout` and `RangerCapacityError` (with the shed-load caveat); false for everything else. See [Errors](#errors). |
+| `ranger.verify_chain(run_log)` | function | Caller-tooling tamper check for a `run_log` (issue #75): walks the file's hash chain (`prev` digests) and **reports** `{"ok": bool, "rows": n, "broken_at": idx-or-None}` — the 0-based index of the first row that does not link onto its predecessor, or `None`. Never raises on a broken chain (a report, not a runtime decision — law 4: ranger never calls this itself). Missing/empty file → `{"ok": True, "rows": 0, "broken_at": None}` (absence is not tampering); an existing-but-unreadable file → `{"ok": False, "rows": 0, "broken_at": None}`. See [Run audit log](#run-audit-log). |
 | `ranger.DEFAULT_MODEL` | str | Package-default model ID (opencode backend). |
 | `ranger.backends()` | function | Sorted names of all registered harness backends. |
 | `ranger.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
@@ -101,7 +102,7 @@ ranger.Ranger(
 | `skills_budget` | `None` (per-call / `with_config`, no ctor param) | opt-in cap (chars) per skill file INLINED into the prompt (codex/claude/openhands); native file-attachment backends (opencode, pi) send full files through their own channel — unaffected. A clipped excerpt ends with a marker naming the full file path. `agent.with_config(skills_budget=...)` keeps it as a policy |
 | `evidence` | `None` (per-call / `with_config`, no ctor param) | opt-in richer `check()` return: with `evidence=True`, `check()` / `check_async()` return `{"ok": bool, "evidence": str}` — the one short evidence line the frozen prompt allows after the YES/NO verdict — instead of the bare bool. Inert for every other command |
 | `env_deny` | `None` (per-call / `with_config`, no ctor param) | child-env safety rail: list of environment NAMES removed from the spawned harness CLI's environment, stripped AFTER the `env=` overlay — an explicit `env={"NAME": ...}` cannot smuggle a denied name back in. Names absent from the environment are silent no-ops. Applies to the harness child runs (sync and async twins); `gate()` and ranger's own git plumbing keep today's env. Like `skills_budget`/`evidence` there is no ctor keyword (the ctor sits at its parameter budget), so keep a policy with `with_config(env_deny=[...])` or assign the attribute |
-| `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
+| `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Every record also carries `prev` — the SHA-256 digest of the previous row's on-disk line (the first row digests a frozen genesis sentinel), forming a tamper-evident hash chain your tools can audit with `ranger.verify_chain()` (issue #75). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
 | `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is deferred past 0.11.0** (operator decision, issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
 | `child_limits` | `None` (per-call / `with_config`, no ctor param) | opt-in per-child resource rails (issue #62): a dict like `{"as_mb": 1024, "nproc": 64}` arms ONE harness child with its own rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...` argv wrapper, so a runaway dies at ITS limit instead of tripping the fleet's shared memcg. Keys (each kernel-honest): `as_mb` (RLIMIT_AS in MiB), `cpu_s` (RLIMIT_CPU in seconds — a spin becomes a loud SIGXCPU), `nproc` (RLIMIT_NPROC — Linux counts PER-USER), `nofile` (RLIMIT_NOFILE). Validated at the shared options seam (`ValueError` on non-dict/unknown key/non-positive-int, before any spawn). See [Per-child resource caps](#per-child-resource-caps). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`); keep a policy with `with_config(child_limits=...)` or assign the attribute |
 | `capacity_check` | `None` (per-call / `with_config`, no ctor param) | opt-in pre-spawn capacity sensing (issue #63): a dict like `{"memory_pct": 90.0, "pids_pct": 90.0}` makes ranger read the process's OWN cgroup v2 usage/limit (`memory.current`/`memory.max`, `pids.current`/`pids.max` — the entry located via `/proc/self/cgroup`, the v2 mount resolved from `/proc/mounts`, with the standard `/sys/fs/cgroup` as fallback: hybrid hosts mount v2 at `.../unified`) at the shared prep seam — BEFORE any spawn, on BOTH transports — and REFUSE the run with `RangerCapacityError` when usage already exceeds the threshold percentage of max, instead of launching doomed children to learn the ceiling. Values are percentages in (0, 100]; validated at the shared options seam (`ValueError` before any snapshot or spawn). Honest negatives are documented no-ops that PROCEED, never a fabricated verdict and never a failed run: cgroup v1 hosts, hidden/unreadable cgroup or proc files, and `"max"` = no limit (nothing to refuse against). The refusal is a distinct pre-spawn failure — NOT `RangerHarnessError.capacity` — and is never retried. See [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing). No ctor keyword (the parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`/`child_limits`); keep a policy with `with_config(capacity_check=...)` or assign the attribute |
@@ -788,6 +789,7 @@ so they record nothing (same honesty as the costs ledger).
  "status": "ok",
  "costs_delta": {"calls": 1, "chars_in": 4021, "chars_out": 511,
                  "tokens_in": null, "tokens_out": null, "wall_s": 12.34},
+ "prev": "<64-hex chain digest of the previous row>",
  "last_gate": {"ok": false, "output": "2 failed"}}
 ```
 
@@ -824,12 +826,49 @@ so they record nothing (same honesty as the costs ledger).
 - Appendix semantics: open `"a"`, one write, flush + fsync —
   concurrent agents appending to one shared file stay line-atomic,
   and a crashed process cannot tear a record.
+- **Tamper evidence — the `prev` hash chain (issue #75).** Every
+  record carries `prev`, the SHA-256 digest of the previous row's
+  on-disk JSON line (raw bytes between newlines, exactly as
+  written); the first row digests the frozen genesis sentinel
+  (`sha256("ranger.runlog.genesis.v1")`). The file is therefore a
+  chain: a deleted, reordered or edited row breaks a link, and the
+  **frozen recipe** (`sha256(line-bytes)`, newline excluded;
+  serialization `json.dumps(record, ensure_ascii=False)`) is pinned
+  by tests — changing either breaks every chain ever written.
+  `ranger.verify_chain(path)` is the caller-side check:
+
+  
+  ```python
+  import ranger
+
+  verdict = ranger.verify_chain("audit/session.jsonl")
+  if not verdict["ok"]:
+      # interval-honest audit gate: pin the last verified row count
+      # and compare; rows shrinking below it means deletions.
+      print("chain broken at row", verdict["broken_at"], "of",
+            verdict["rows"])
+  ```
+
+  Defined honest results: missing/empty file →
+  `{"ok": True, "rows": 0, "broken_at": None}` (absence is not
+  tampering — a deleted whole file is beyond any in-file chain's
+  sight, the documented limit); an existing-but-unreadable file →
+  `{"ok": False, "rows": 0, "broken_at": None}`. The chain proves
+  each row against its successor, so a tamper of the final row alone
+  (deleting or editing it) leaves a shorter, internally consistent
+  chain — the one row beyond prev-only evidence; honest auditors
+  also watch `rows` shrink. Consumers that ignore unknown keys are
+  unaffected (one new key per row, nothing else), best-effort
+  records (error/retry) chain exactly like strict ones, and a
+  failed best-effort append simply never lands — the next strict
+  append re-reads the tail.
 - ranger never reads the log back for anything ambient (it is
   evidence for YOUR tools, not runtime state — law 4): the ONE
   policy-gated exception is the `idempotent_effectful` replay guard,
   which reads its own (label, envelope)-matching records to decide a
   retried effectful run — documented in
   [Idempotent effectful retries](#idempotent-effectful-retries).
+  `verify_chain` is likewise caller-tooling — ranger never calls it.
   No schema migration either way.
 
 Refusals (law 5), all pinned by mocked tests:

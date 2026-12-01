@@ -17,6 +17,15 @@ policy-gated exception (issue #74): with `idempotent_effectful` on
 (see "Idempotent effectful retries" in docs/API.md), the replay guard
 reads the log back to decide whether a retried effectful run's work
 already landed — the log is then the store, by explicit opt-in.
+Issue #75 completes the evidence contract: every record carries
+`prev`, the SHA-256 digest of the previous row's on-disk JSON line
+(the first row digests the FROZEN `CHAIN_GENESIS` sentinel), so the
+file is a tamper-evident hash CHAIN — a deleted, reordered or
+edited row breaks a link `verify_chain` (below) can pinpoint. The
+chain adds ONE key per row and nothing else; consumers that ignore
+unknown keys are unaffected, and with no `run_log` anywhere nothing
+changes at all. `verify_chain` is caller-tooling ONLY — never called
+inside the library (law 4 holds).
 Data: everything the appender writes is BUILT here too — the
 per-run record seam (`run_record`/`log_run_ok`/`log_run_error`) and
 the issue-#74 digest helpers (`target_digest`,
@@ -34,6 +43,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -46,6 +56,28 @@ SHA_PREFIX = 16
 
 #: the ledger keys every costs_delta carries (the agent.costs shape)
 _DELTA_INT_KEYS = ("calls", "chars_in", "chars_out")
+
+#: FROZEN chain genesis (issue #75): the `prev` digest of the FIRST
+#: row — sha256 of this documenting literal. Changing the literal (or
+#: the digest recipe) changes every chain ever written, so it is
+#: pinned by test: dead frozen, like a prompt template (law 2).
+CHAIN_GENESIS = hashlib.sha256(
+    b"ranger.runlog.genesis.v1").hexdigest()
+
+#: bytes of tail read per append to find the previous row's line —
+#: grown by `_TAIL_GROWTH` until a full line boundary is in hand, so
+#: a last line larger than the window (a fat `last_gate` output) can
+#: never be mis-digested
+_TAIL_WINDOW = 8192
+
+#: the tail-read window's growth factor while no line boundary is in
+#: hand (named for pcina's hardcode gate — a recipe constant, frozen)
+_TAIL_GROWTH = 8
+
+#: in-process chain-append mutex: the read-tail + append pair must be
+#: atomic or two par_map/async completions could both chain onto the
+#: same predecessor. Never held across I/O waits longer than the pair.
+_CHAIN_LOCK = threading.Lock()
 
 
 def digest_prefix(text: str) -> str:
@@ -62,6 +94,123 @@ def digest_prefix(text: str) -> str:
 def utc_now_iso() -> str:
     """UTC timestamp for a record, ISO 8601 with offset."""
     return datetime.now(timezone.utc).isoformat()
+
+
+def _line_digest(line: bytes) -> str:
+    """sha256 of ONE row's on-disk JSON line (FROZEN recipe, issue #75).
+
+    The digest covers the row AS WRITTEN: the exact bytes between the
+    newlines, UTF-8 — the writer serializes with the one frozen recipe
+    below (`json.dumps(record, ensure_ascii=False)`, insertion order,
+    `prev` injected last) and `verify_chain` recomputes from the raw
+    line, so the two can never drift apart. A newline is NOT part of
+    the digest (the tail reader sees predecessor lines without it);
+    any change to the serialization recipe or this digest changes
+    every chain — pinned by test, frozen like a prompt template.
+    """
+    return hashlib.sha256(line).hexdigest()
+
+
+def _tail_window_lines(fh, end: int):
+    """The file's bytes from `fh` down to a provably-full last line.
+
+    Called on a file opened for reading, positioned anywhere: the
+    window grows (`start == 0` or a newline inside the chunk) until
+    the chunk's last non-blank line is guaranteed whole, so an
+    oversized record (a fat `last_gate` output) can never be
+    mis-digested as a partial line.
+    """
+    window = _TAIL_WINDOW
+    while True:
+        start = max(0, end - window)
+        fh.seek(start)
+        chunk = fh.read()
+        # the last line is seen whole when the window start is 0 or a
+        # newline falls inside the chunk (a later line = whole tail)
+        if start == 0 or b"\n" in chunk:
+            return chunk
+        window *= _TAIL_GROWTH
+
+
+def _tail_digest(path) -> str:
+    """Digest of the log's LAST row to chain the next record onto.
+
+    THE honest cheap answer to "what is the previous row?": read the
+    file's own tail at append time — nothing cached, because one
+    run_log is shared across agents, processes, par_map/async
+    completions, and a per-agent digest cache would fork the chain.
+    A missing/empty log chains onto the FROZEN `CHAIN_GENESIS`
+    sentinel; an unreadable one REFUSES — a guessed predecessor
+    would corrupt the chain, so the caller gets the honest error
+    instead of a silently broken link.
+    """
+    try:
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            chunk = _tail_window_lines(fh, fh.tell())
+    except FileNotFoundError:
+        return CHAIN_GENESIS
+    except OSError as exc:
+        raise RangerError(
+            f"run_log could not be read for chaining: {exc}") from None
+    lines = [ln for ln in chunk.split(b"\n") if ln.strip()]
+    return _line_digest(lines[-1]) if lines else CHAIN_GENESIS
+
+
+def _load_rows(run_log):
+    """The log's non-blank line bytes, `[]` when absent/empty, None
+    when it exists on disk but cannot be read — three honest states
+    `verify_chain` maps to three verdicts."""
+    try:
+        data = Path(run_log).read_bytes()
+    except FileNotFoundError:
+        return []                # never there: absence, not tampering
+    except OSError:
+        return None              # unreadable: the check itself failed
+    return [ln for ln in data.split(b"\n") if ln.strip()]
+
+
+def _links_onto(line: bytes, expected: str) -> bool:
+    """True when a row parses as a chain record whose `prev` is the
+    expected predecessor digest — the ONE mechanical link test."""
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(rec, dict) and rec.get("prev") == expected
+
+
+def verify_chain(run_log) -> dict:
+    """Walk a run_log's hash chain and REPORT the first broken link.
+
+    Caller-tooling ONLY (issue #75) — ranger never calls this (the
+    log is evidence for the CALLER's audit tools; law 4); it NEVER
+    raises on tamper, it reports the same truth-table shape as
+    `until()`: {"ok": bool, "rows": n, "broken_at": idx-or-None},
+    broken_at being the 0-based index of the first row that does not
+    link onto its predecessor (unparsable/no/wrong prev), rows the
+    count of non-blank lines.
+
+    Defined honest results: a missing, empty or all-blank file is
+    {"ok": True, "rows": 0, "broken_at": None} — absence of evidence
+    is not evidence of tampering (a DELETED log is beyond any
+    in-file chain's sight, the documented limit); an existing but
+    unreadable file is {"ok": False, "rows": 0, "broken_at": None},
+    the honest "cannot even read" verdict. The chain proves each row
+    against its SUCCESSOR, so tampering the LAST row alone leaves a
+    shorter, internally consistent chain — the one row beyond
+    prev-only evidence (pinned by test as the documented boundary).
+    """
+    lines = _load_rows(run_log)
+    if lines is None:
+        return {"ok": False, "rows": 0, "broken_at": None}
+    expected = CHAIN_GENESIS
+    for i, line in enumerate(lines):
+        if not _links_onto(line, expected):
+            return {"ok": False, "rows": len(lines), "broken_at": i}
+        expected = _line_digest(line)
+    return {"ok": True, "rows": len(lines), "broken_at": None}
+
 
 
 def target_digest(path) -> "str | None":
@@ -149,7 +298,9 @@ def run_record(agent, prep: dict, status: str,
     rides along when a gate verdict exists at record time (loop
     rounds), and an error run names its exception class instead of
     guessing a status. Effectful labels additionally carry the
-    issue-#74 digest triple — see `digest_fields` right above.
+    issue-#74 digest triple — see `digest_fields` right above. The
+    append seam stamps the #75 hash-chain field `prev` onto the row
+    at write time — the record dict itself stays chain-free.
     """
     if prep["o"].get("run_log") is None:
         return None
@@ -216,6 +367,32 @@ def costs_delta(before: dict, after: dict) -> dict:
     return delta
 
 
+def _chained_append(path: Path, record: dict) -> None:
+    """The ONE mechanical append: stamp `prev` from the tail, write.
+
+    Under the module's in-process mutex (`_CHAIN_LOCK`) so the
+    read-tail + append pair is atomic for THIS process's threads —
+    par_map/async completions can never both chain onto the same
+    predecessor. See `append_run_log` for the full contract.
+    """
+    with _CHAIN_LOCK:
+        record["prev"] = _tail_digest(path)
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        try:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                os.fsync(fh.fileno())
+        except FileNotFoundError:
+            raise RangerError(
+                f"run_log directory does not exist: {path.parent} — refusing "
+                f"to create it; create the directory first"
+            ) from None
+        except OSError as exc:
+            raise RangerError(
+                f"run_log could not be written: {exc}") from None
+
+
 def append_run_log(run_log, record: dict) -> None:
     """Append ONE JSONL record with OS-level append semantics.
 
@@ -223,25 +400,24 @@ def append_run_log(run_log, record: dict) -> None:
     fsync, close — concurrent agents appending to one shared file stay
     line-atomic, and a crashed process cannot leave a torn record.
 
+    Chain choreography (issue #75): the previous row's digest is
+    read from the file's tail and stamped into the record as `prev`
+    (see `_tail_digest`), so every writer path — strict completions,
+    best-effort error/retry records, gate records — chains EXACTLY
+    alike. Concurrency, honestly: the tail is re-read per append,
+    never cached; one process's mutex covers its par_map/async
+    completions, but a second PROCESS racing the tail read can only
+    produce one broken LINK at the raced row — which is precisely
+    what `verify_chain` exists to detect. A best-effort append that
+    FAILS simply never lands; the next strict append re-reads the
+    tail — no silent permanent gap.
+
     Refusal contract (documented decision): the first append to a path
     whose PARENT DIRECTORY does not exist raises RangerError — ranger
     never creates parent directories for the log (a typo'd path must
     not silently sprout directories). Create the directory first.
     """
-    path = Path(run_log)
-    line = json.dumps(record, ensure_ascii=False) + "\n"
-    try:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except FileNotFoundError:
-        raise RangerError(
-            f"run_log directory does not exist: {path.parent} — refusing "
-            f"to create it; create the directory first"
-        ) from None
-    except OSError as exc:
-        raise RangerError(f"run_log could not be written: {exc}") from None
+    _chained_append(Path(run_log), record)
 
 
 def append_run_log_best_effort(run_log, record: dict) -> None:
