@@ -26,6 +26,11 @@ chain adds ONE key per row and nothing else; consumers that ignore
 unknown keys are unaffected, and with no `run_log` anywhere nothing
 changes at all. `verify_chain` is caller-tooling ONLY — never called
 inside the library (law 4 holds).
+Issue #76 completes the loop evidence story: every FINISHED
+bounded loop (until/resolve/fix, both transports) appends ONE
+loop-outcome record (`loop_outcome_record` below) carrying the
+caller's declared predicate text + `digest_prefix` digest beside
+the final verdict — the definition-of-done trail.
 Data: everything the appender writes is BUILT here too — the
 per-run record seam (`run_record`/`log_run_ok`/`log_run_error`) and
 the issue-#74 digest helpers (`target_digest`,
@@ -286,6 +291,48 @@ def digest_fields(prep: dict) -> dict:
     after = target_digest(target) if target else None
     return {"envelope_digest": envelope, "before_digest": before,
             "after_digest": after}
+
+
+def loop_outcome_record(loop_kind: str, ok: bool, iterations: int,
+                        predicate: str,
+                        budget_exhausted: bool = False) -> dict:
+    """One loop-outcome record for a FINISHED bounded loop (issue #76).
+
+    The declared definition-of-done lands in the audit trail: every
+    COMPLETED until()/resolve()/fix() call — achieved in a round,
+    exhausted-red, vacuous-green pre-check, zero-round budget; sync
+    and async twins byte-identically — appends exactly one row
+    carrying the caller's declared predicate TEXT plus its
+    `digest_prefix` digest BESIDE the final verdict (`ok`) and the
+    rounds count, so "what done was declared to mean" sits on the
+    same line as "did it pass" and goalpost drift stays diffable
+    months later. The predicate is the caller's own declared bar —
+    a gate command (a sequence recorded as its documented
+    `part1 && part2` semantics), a condition claim, or the frozen
+    goal-fallback verdict sentence — never harvested prompt text,
+    and run_log is opt-in; a digest alone could not show WHAT was
+    declared, which is the entire point of #76. Shape mirrors the
+    gate row's model-free honesty: backend/model stay None, a red
+    verdict is a COMPLETED evaluation (status "ok"), and there is
+    deliberately NO costs_delta — the loop spans many runs, each of
+    which already recorded its own honest delta; a zero here would
+    be a fabricated measurement.
+    """
+    record = {
+        "ts": utc_now_iso(),
+        "label": "loop",
+        "kind": loop_kind,
+        "backend": None,
+        "model": None,
+        "status": "ok",
+        "ok": bool(ok),
+        "iterations": iterations,
+        "predicate": predicate,
+        "predicate_digest": digest_prefix(predicate),
+    }
+    if budget_exhausted:
+        record["budget_exhausted"] = True
+    return record
 
 
 def run_record(agent, prep: dict, status: str,

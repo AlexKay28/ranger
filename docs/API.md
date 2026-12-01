@@ -823,6 +823,26 @@ so they record nothing (same honesty as the costs ledger).
   `"status": "retry"` attempt record per failed attempt, and a skipped
   re-spawn completes as `"status": "ok"` marked `"already_applied":
   true`.
+- **Loop outcome records carry the declared definition-of-done**
+  (issue #76): every FINISHED bounded loop (`until`, `resolve`,
+  `fix`, and their async twins — achieved in a round,
+  exhausted-red, vacuous-green pre-check or zero-round budget)
+  appends exactly one record `"label": "loop"`, `"kind": "until" |
+  "resolve" | "fix"`. Beside the final verdict it carries `ok`, the
+  rounds `iterations`, **`predicate` — the caller's declared bar,
+  verbatim text** — and **`predicate_digest`** (the same 16-hex
+  SHA-256 prefix family as `prompt_sha`). `backend`/`model` stay
+  `null` (no subprocess, no model — like `gate` records) and there
+  is deliberately no `costs_delta`: the loop spans runs that each
+  recorded their own delta, and a zero here would be a fabricated
+  measurement. `budget_exhausted: true` appears only when the spend
+  budget (not `max_iter`) stopped the loop. The predicate is the
+  text that already gated the loop mechanically: the `gate_cmd`
+  (a sequence recorded as its documented `part1 && part2`
+  short-circuit semantics), the `condition` claim, or the frozen
+  goal-fallback sentence `"the goal is fully achieved: {goal}"`
+  when neither was declared. Interrupted loops never complete and
+  record nothing.
 - Appendix semantics: open `"a"`, one write, flush + fsync —
   concurrent agents appending to one shared file stay line-atomic,
   and a crashed process cannot tear a record.
@@ -870,6 +890,27 @@ so they record nothing (same honesty as the costs ledger).
   [Idempotent effectful retries](#idempotent-effectful-retries).
   `verify_chain` is likewise caller-tooling — ranger never calls it.
   No schema migration either way.
+
+**The definition-of-done trail (issue #76).** Before the loop
+outcome record, the audit trail could prove a gate *passed* but not
+what "done" was *declared to mean*: the condition string existed at
+loop construction, gated the loop mechanically (law 3), then never
+reached the log. A month later, "shipped against the intended bar"
+and "shipped against whatever the condition happened to be that
+day" were indistinguishable — goalpost drift was undetectable. The
+`loop` record closes that hole: the declared predicate lands in the
+log, on the same row as the verdict, chained like every other row.
+Recording the *text* (not only a digest) is deliberate — a digest
+cannot show you what the bar said — and the predicate is the
+caller's own declared contract, not harvested prompt text; the
+audit log is opt-in. You diff the bar itself:
+
+```python
+bars = [r for r in map(json.loads, open("audit/session.jsonl"))
+        if r.get("label") == "loop"]
+for b in bars:
+    print(b["kind"], b["ok"], b["iterations"], b["predicate"])
+```
 
 Refusals (law 5), all pinned by mocked tests:
 
