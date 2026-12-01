@@ -58,7 +58,7 @@ from ._engine import EngineMixin
 __all__ = ["Ranger", "RangerError", "RangerTimeout", "RangerHarnessError",
            "RangerCapacityError", "DEFAULT_MODEL", "register_backend",
            "backends", "debate", "Board"]
-__version__ = "0.10.0"
+__version__ = "0.11.0"
 
 # One-time staleness warning guard: a process that resolves a run to the
 # baked DEFAULT_MODEL is told once (per process) that the id may be stale.
@@ -249,8 +249,9 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: the same trade skills_budget/evidence/env_deny/run_log made).
     #: Applies to the harness child runs (sync and async twins); gate()
     #: and ranger's own git plumbing keep today's env, like env_deny.
-    #: THE 0.11.0 default-flip candidate: current default inherits
-    #: everything; the flip is under review per issue #61.
+    #: The default-flip candidate: current default inherits
+    #: everything; the flip is deferred past 0.11.0 per issue #61
+    #: (operator decision, 2026-12-01).
     lean_env = False
 
     #: per-run default for the opt-in per-child resource caps (issue
