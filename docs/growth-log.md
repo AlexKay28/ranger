@@ -1286,3 +1286,53 @@ pcina check clean/baselined, radon MI ≥ B and the backlog is empty.
   marker) ships as examples/code-work/infra_resilience.py. New file
   tests/test_infra.py; at merge the suite reached its current 740
   green.
+
+- **Claims pinned, docs derived — README/SKILL citations + truth gates
+  (#78).** Every capability claim on the narrative surfaces now cites its
+  pinning test inline (`test_...`), and tests/test_docs.py grew two gates:
+  a backticked citation must resolve to a real suite test (renaming or
+  deleting a pinned test reddens the docs suite), and a curated CLAIMS
+  registry (anchor + cited tests per claim, issue-tagged) fails if a claim
+  loses its anchor or its citation. Un-pinned by measurement, kept as
+  guidance: the field-fleet sizing numbers (memcg ÷ per-runner RSS ≈ 4→19+
+  runners, ~10·N processes) — field evidence, not suite-reproducible.
+
+## Negative results — kept as evidence (issue #78)
+
+Deliberately-failed and rejected variants. A quiet deletion loses the
+reasoning; these stay because knowing what measured worse (or why a design
+died in review) is repo knowledge. Terse, factual, issue-cited.
+
+- **Typed Claim envelope for the board — REJECTED in design review
+  (issue #77, closed).** `verified` was unearnable at the board write seam
+  (a poster cannot verify its own claim at post time), and `_PURE_LABELS`
+  admission control already type-separates claims from verdicts. Reopen
+  condition pre-registered; full reasoning on the issue's close comment.
+- **Public `backoff=` retry option — declined (issue #60).** A
+  caller-tunable backoff invites tuning under pressure; the shipped fixed
+  escalated schedule (2.0 → 8.0 → 30.0 s) is documented instead and pinned
+  by test.
+- **`lean_env=True` as the child-env default — deferred by operator
+  decision (issue #61).** The flip would silently change every existing
+  caller's child environment; deferred past 0.11.0, opt-in in the
+  meantime.
+- **commands.md module-function headers — documented exclusion
+  (issue #72).** Adding `### \`is_infra_failure(...)\``-style headers for
+  module-level functions reddens the catalog↔code gate (the ✅ tier pins
+  the METHOD surface; only `debate`/`Board` are grandfathered exceptions).
+  Module functions stay documented in the with_config/module-attribute
+  prose instead.
+- **pcina's `_Spinner` dead-candidate — false positive, kept.** The
+  package-level attribute is the suite's documented mock seam (tests swap
+  the spinner), so the baseline carries the finding; do not "clean" it.
+- **#75 last-row tamper limit — honest limitation-as-evidence.** The
+  `prev` chain proves each row against its successor; the FINAL row alone
+  can be edited/deleted leaving a shorter consistent chain — the one row
+  beyond prev-only evidence (pinned by
+  `test_last_row_tamper_is_the_documented_prev_only_limit`; auditors watch
+  `rows` shrink).
+- **#74 `do()` is not replay-verifiable — documented limit.** `do()`
+  names no single target, so the idempotent_effectful replay guard cannot
+  verify it; retried do()s are documented-unprotected (records carry
+  honest `null` absence markers; pinned by
+  `test_do_retry_respawns_and_records_absence_markers`).

@@ -85,9 +85,13 @@ an exit-code boolean and does not call a model.
   loop code. Bounded loops also log their declared bar: every
   finished `until`/`resolve`/`fix` appends one loop-outcome record
   with the condition text, its digest and the verdict together —
-  the definition-of-done trail (issue #76). The log is tamper-evident (issue #75): each row's `prev`
-  digest chains it to its predecessor, and `ranger.verify_chain
-  (path)` reports the first broken link for YOUR audit tools.
+  the definition-of-done trail (issue #76;
+  `test_achieved_round_two_carries_gate_command_predicate`). The log is
+  tamper-evident (issue #75): each row's `prev`
+  digest chains it to its predecessor
+  (`test_deleted_middle_row_breaks_at_exact_index`), and `ranger.verify_chain
+  (path)` reports the first broken link for YOUR audit tools
+  (`test_verify_chain_is_exported_caller_tooling`).
 - `token_budget=N` on `until()`/`resolve()` bounds a loop by SPEND as
   well: the ledger is charged before every round (metric frozen at loop
   entry — real tokens when the backend reports them, else chars/4). The
@@ -134,9 +138,12 @@ Use the smallest fitting pattern:
 - `ranger.Board()` — an opt-in cross-agent read-back channel (issue #68):
   `board.attach(agent, name=...)` (a `with_config` clone that shares ONLY
   the board), then every completed `ask`/`do`/`edit`/`write` posts a named
-  row and every later dialogue run reads the latest rows back — framed
+  row (`test_completed_ask_posts_exactly_one_row`) and every later dialogue
+  run reads the latest rows back — framed
   "(NOT verified — challenge it with facts if it is wrong)", budgeted by
-  `board_budget`, pure fact label runs excluded on BOTH sides. Subject to
+  `board_budget`, pure fact label runs excluded on BOTH sides
+  (`test_pure_labels_never_post`; the NOT-verified frame is pinned
+  verbatim — `test_header_is_pinned_verbatim`). Subject to
   law 4: the board is explicit Python state the caller created, never a
   ambient fact store.
 - `review(subject, author=...)` — strict `VERDICT`, `FINDINGS`, `CHANGES`.
@@ -204,6 +211,10 @@ The sync methods stay the primary API — no streaming, no chat.
   outcomes. The suite has a strict one-minute budget.
 - Update `docs/API.md`, README, examples, and docs gates whenever public API
   changes. Examples must be main-guarded and import-safe.
+- Capability claims in README.md/SKILL.md cite their pinning test by name
+  (a backticked `test_*`); tests/test_docs.py fails if a cited test stops
+  existing or a registered claim loses its citation. An untestable claim is
+  either a follow-up issue or a rewrite — not an uncited claim.
 - Run `python -m pytest -q`; for releases also run `python -m build` and
   `python -m twine check --strict dist/*`. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
 
@@ -242,19 +253,24 @@ two false-greens caught). Follow them when a ranger loop does real work.
   runners × an inherited MCP/plugin fleet = ~10·N processes in one memcg —
   they die with `exit -6` (SIGABRT) or
   `Failed to start HTTP Client thread: EAGAIN` (ranger classifies both as
-  capacity pressure and backs off retries 2.0 → 8.0 → 30.0 s, but pacing is
+  capacity pressure and backs off retries 2.0 → 8.0 → 30.0 s
+  (`test_capacity_retries_sleep_the_escalating_schedule`), but pacing is
   not capacity). Point each child at a minimal config via
   `env={"OPENCODE_CONFIG": ...}`, or go wholesale with
   `lean_env=True` (per-call / `with_config`) — the curated child env
-  that drops every inherited OPENCODE_*/MCP/plugin var by default;
+  that drops every inherited OPENCODE_*/MCP/plugin var by default
+  (`test_lean_strips_invasive_inherited_vars`);
   size the fleet ≈ memcg limit ÷ per-runner
   RSS, and cap each child with `child_limits={"as_mb": ..., "nproc": ...}`
   (per-call / `with_config`) so one runaway dies at ITS limit instead
-  of tripping the shared memcg. Sense the wall instead of discovering
+  of tripping the shared memcg (`test_policy_prefixes_the_sync_spawn_argv`).
+  Sense the wall instead of discovering
   it: `capacity_check={"memory_pct": 90.0}` (per-call / `with_config`)
   refuses with `RangerCapacityError` before any spawn when your OWN
-  cgroup v2 is already past the threshold (honest no-op when sensing
-  can't read the cgroup); measure per-runner RSS with
+  cgroup v2 is already past the threshold
+  (`test_near_limit_memory_refuses_before_spawn_with_measured_numbers`);
+  honest no-op when sensing
+  can't read the cgroup; measure per-runner RSS with
   `examples/code-work/fleet_sizing.py`.
   Recipe in docs/API.md "Child process environment",
   "Per-child resource caps" and "Pre-spawn capacity sensing".
@@ -265,15 +281,19 @@ two false-greens caught). Follow them when a ranger loop does real work.
   edit() usually already wrote the file; the re-spawn re-applies it.
   `with_config(idempotent_effectful=True, run_log="audit.jsonl")` makes
   each retry verify the failed attempt's recorded digests first:
-  already landed → honest "[ranger already-applied]" no-op, target
-  changed externally → loud refusal. No run_log, no protection (and
+  already landed → honest "[ranger already-applied]" no-op
+  (`test_edit_retried_after_post_write_death_noops`), target
+  changed externally → loud refusal. No run_log, no protection
+  (`test_run_log_off_means_no_protection_and_no_files`; and
   `do()` has no single target — documented-unprotected). Details in
   docs/API.md "Idempotent effectful retries".
 - **In your wave loops, branch infra vs. substantive with one check.**
   `ranger.is_infra_failure(exc)` answers "retryable pressure, never
   the content's fault" — capacity crashes, ECONNRESET-class transport
   resets, `RangerTimeout` — while ordinary verdict-ish failures stay
-  false. Never spend a goal's reject budget on an infra failure, and
+  false (`test_issue72_econnreset_evidence_line_is_infra`; a capacity
+  refusal classifies True but is never retried —
+  `test_capacity_refusal_is_infra_but_never_retried`). Never spend a goal's reject budget on an infra failure, and
   classify caller-side infra (malformed review JSON, failed verify)
   beside it. The worked pattern:
   `examples/code-work/infra_resilience.py` (docs/API.md, Errors).
