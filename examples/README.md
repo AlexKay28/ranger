@@ -16,6 +16,8 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `simple_code_review.py` | One file -> focused read-only critique | 1 |
 | | `review_before_merge.py` | Evidence report + independent critic for a local diff | 2 |
 | | `draft_release_notes.py` | Git history -> exact Markdown release-note draft | 2 |
+| | `extract_failing_tests.py` | `extract()` a failing suite into typed JSON rows (keyed `file`/`test_id`/`reason`) — no prose parsing | 1 |
+| | `ship_fix.py` | The full repair tier composed: `fix()` -> `transform()` -> railed `commit()` | <= 2 repair rounds + transform |
 | | `agentic_loop.py` | Search -> choose one work order -> do, for N passes | 3/pass |
 | | `growth_loop.py` | Persona wish -> one goal -> acceptance gate -> log | ~5/cycle |
 | | `async_loop.py` | The `until_async` twin composed with other awaited work; same honesty contract | <= 2 rounds + gate |

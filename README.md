@@ -189,8 +189,9 @@ wholesale fix is the `lean_env=True` run option (per-call or
 `with_config`) — it rebuilds each child's environment from a frozen curated
 allowlist (PATH/HOME/locale/TERM/TMPDIR/SHELL/USER/LOGNAME) instead of
 `os.environ`, so nothing inherited can boot the per-runner fleet; explicit
-`env=` vars such as `OPENCODE_CONFIG` still ride through, and the default
-inherit-everything contract is under review for a 0.11.0 flip. Size
+`env=` vars such as `OPENCODE_CONFIG` still ride through, and the flip of
+that inherit-everything default is deferred past 0.11.0 (operator decision,
+issue #61). Size
 by budget, not hope: safe concurrency ≈ memcg limit ÷ measured per-runner RSS
 (on the field fleet this was the difference between ~4 and 19+ runners).
 Per-child resource rails compose with it: `child_limits={"as_mb": 1024,

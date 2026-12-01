@@ -4,7 +4,7 @@ Complete reference for everything `ranger` ships. Every public name on this
 page is enforced by `tests/test_docs.py` — if a method or setting is added
 to the code but missing here, the suite fails.
 
-Version 0.9.2 · Module: `ranger` · Single class: `ranger.Ranger`
+Version 0.11.0 · Module: `ranger` · Single class: `ranger.Ranger`
 
 ---
 
@@ -374,7 +374,8 @@ Returns a **copy** of the agent with settings overridden (the original is
 untouched). Accepts every constructor run-setting plus `cwd` (normalized to
 an absolute path; `cwd=None` restores the process-cwd default) and the
 per-call run options (`memory_budget`, `skills_budget`, `dry_run`,
-`evidence`, `env_deny`, `run_log`, `board`, `board_name`, `board_budget`)
+`evidence`, `env_deny`, `run_log`, `lean_env`, `child_limits`,
+`capacity_check`, `board`, `board_name`, `board_budget`)
 — everything in `_RUN_KEYS`. Unknown keys raise
 `TypeError`. The copy takes a
 **snapshot** of `context` and `last` — the two agents' histories diverge

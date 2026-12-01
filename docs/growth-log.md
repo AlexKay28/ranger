@@ -1100,3 +1100,189 @@ pcina check clean/baselined, radon MI ≥ B and the backlog is empty.
   map + a system-analysis cross-link; README gained a documentation
   map. Hygiene: the stray one-byte `--` file (accidentally committed
   in v0.5.0) removed. 515 green, check exit 0, scan 9.41, MI all-A.
+
+- **First 0.10-era batch — rails honest and CI pinned (#34, #36, #37).**
+  A brand-new untracked DIRECTORY was invisible to both porcelain
+  captures, so `do()` rails and `commit()` changeset checks missed it
+  (#34: `-uall` on the rails path, 517 green; #36: the same flag on
+  the commit-path porcelain + a repo-local git identity in the live-git
+  test fixture — CI runners carry none, 519 green). #37 restored the
+  delivery gate after tool-side drift: ci.yml pins the gate tool
+  (pcina==0.9.0) and the ubuntu-24.04 matrix runner — version drift in
+  pinned tools and runners had silently changed what "green" meant
+  (marker stays 519; CI-only).
+
+- **Async loop twins + par_map loop vocabulary + run_log (#19, #20,
+  #18).** (1) `until_async`/`resolve_async` (issue #19): the bounded
+  loops as awaitables over the primitive async transports, riding the
+  ONE shared bounded skeleton — rounds counting, budget guarding and
+  interrupt honesty defined in a single place; `CancelledError`
+  surfaces as the sync loops' KeyboardInterrupt-with-partial-state.
+  One CI-leg lesson: on Python 3.9 `asyncio.Event()` binds the current
+  loop at construction, so the two CancelledError-mapping tests must
+  create their primitives INSIDE the running loop (535 green). (2)
+  par_map's vocabulary gained the loop twins (issue #20): `{"method":
+  "until", "args": [goal], "kwargs": {"gate_cmd": ...}}` fans out whole
+  bounded loops, one full result dict per spec, budgets validated at
+  spec time (541 green). (3) The opt-in run_log audit trail (issue
+  #18): one honest JSONL record per COMPLETED run (sync and async
+  twins — every loop round) and per gate evaluation — timestamp, label,
+  backend+model, a prompt DIGEST only (chars + SHA-256 prefix, never
+  the text), last_gate when present, the exception class on errors,
+  per-run costs_delta; append-only with fsync, never read back, a
+  missing parent directory refuses to be created; no ctor keyword (the
+  parameter budget) — with_config is its policy path. New module
+  `_runlog.py`, example examples/monitoring/audit_trail.py (563
+  green).
+
+- **`until()` rounds stop collapsing under memory=False (#41).** The
+  sync `_until_round` handed `do()` only the one-line next step, so a
+  memoryless execution call saw a collapsed contract; retries also
+  never saw the previous gate's mechanical diagnostics. Each round now
+  carries the COMPLETE goal plus the planned step — and the previous
+  gate's diagnostic output on retries — into `do()` (565 green).
+
+- **Second 0.10-era fixes batch (#48, #50, #46, #49, #47).** (1)
+  `edit()` verification read the filesystem clock, not the content: a
+  touch-only or byte-identical rewrite could pass, a real change
+  landing inside one mtime tick could fail. Now SHA-256 content
+  digests before/after (issue #48, 570 green). (2) `challenge(rounds=0)`
+  claimed `survived: True` with zero attacks — the vacuity the loops
+  refuse by contract. `survived` is now honest: True only after
+  attacks ran and all were withdrawn; no attack ever ran returns a
+  named `no_attacks` shape (issue #50, 572 green). (3) `do_async`'s
+  entire rails section ran via blocking subprocess calls INSIDE the
+  coroutine — stalling every sibling par_map item. The blocking git
+  helpers now run off the loop (`asyncio.to_thread`, byte-identical
+  subprocess calls) and one railed do runs at a time per agent,
+  killing the cross-contaminated-baselines false-attribution class
+  (issue #46, 579 green). (4) `snapshot("bad tag!")` advanced the
+  auto-tag counter BEFORE validating, burning sequence numbers on
+  refused calls; validation now runs before the counter advances
+  (issue #49, 584 green). (5) The rails delta was blind to DELETED
+  baseline-untracked paths: a `??` file the run deleted vanished from
+  post-run status without ever being judged. The two record maps are
+  key-diffed, so deleting a denied path is now a violation exactly like
+  creating one (issue #47, 589 green).
+
+- **Release 0.10.0 — three additive features plus the rails/audit
+  fixes batch.** Version parity bumped (pyproject + __version__ +
+  version-bearing docs). Since 0.9.2: run_log (#18), the async loop
+  twins (#19), par_map loop vocabulary (#20) — plus eight behavior
+  fixes (#34/#36/#41/#46/#47/#48/#49/#50). 589 green at the tag.
+  Publishing, stated honestly: the v0.10.0 tag's workflow run DIED
+  before upload — `PYPI_TOKEN` was not yet configured, and the same
+  fate had befallen the 0.8.x/0.9.x tags; PyPI distribution stayed at
+  0.7.1 until the token existed (see the 0.11.0 entry).
+
+- **Publish-runner drift fixed (#57).** The v0.10.0 publish run's
+  `test (3.9)` leg died in setup: ubuntu-latest resolved to 26.04,
+  which no longer ships CPython 3.9 — the exact runner-drift defect
+  #37 fixed in ci.yml, missed in publish.yml. The py3.9-bearing test
+  matrix job is pinned to ubuntu-24.04 one-for-one; the publish job
+  (explicit python 3.11) keeps ubuntu-latest (CI-only).
+
+- **Docs sweep — teach the 0.10.0 capabilities on the narrative
+  surfaces.** The per-issue catalog entries (API.md, commands.md) were
+  doc-gate-enforced already; this sweep fixed the NARRATIVE surfaces
+  (SKILL.md rules/tips, README tours, examples index, growth-log
+  cross-references) so the nine delivered issues (#18-#20, #41,
+  #46-#50) are taught coherently where users actually read. Docs only,
+  zero production code, zero new tests (589 green).
+
+- **Fleet-safe children (#60) — field evidence shipped as a contract.**
+  A fleet of 19 concurrent opencode-backend Rangers on a
+  memcg-limited host lost 13 runners to `exit -6` (SIGABRT, Bun/JSC
+  failed allocation) and `Failed to start HTTP Client thread: EAGAIN`;
+  every child inherited the FULL environment and booted the
+  orchestrator's own MCP/plugin fleet (~10·N processes in ONE bounded
+  cgroup). Shipped: the always-on session-identity strip
+  (`OPENCODE_SESSION_ID`, no opt-out — an escape hatch would re-open
+  the smuggling hole; the supported forwarding channel is `session=`),
+  `RangerHarnessError.capacity` machine classification of exactly
+  those crash signatures, a fixed escalating retry backoff
+  (2.0/8.0/30.0 s) for classified failures, and the lean-child
+  `OPENCODE_CONFIG` recipe. 589 -> 609 green.
+
+- **lean_env (#61) — the wholesale fleet fix.** Inherit-everything
+  remained the child-env default: one inherited OPENCODE_*/MCP/plugin
+  var boots ~10 processes per one-shot child. `lean_env=True`
+  (per-call / with_config, no ctor keyword) rebuilds the child's env
+  from a FROZEN curated allowlist (PATH/HOME, LANG + the whole LC_*
+  family, TERM/TMPDIR/SHELL/USER/LOGNAME) — explicit `env=` overlays
+  still merge over it, `env_deny` and the session strip still compose,
+  and a lean child that misses a variable fails with the same honest
+  RangerHarnessError, never a silent fallback to inheritance. The
+  default flip is an operator decision, deferred past 0.11.0. 609 ->
+  624 green.
+
+- **child_limits (#62) — per-child rlimits so one runaway dies at ITS
+  limit.** From the #60 fleet: one child exceeding its share killed
+  siblings via the shared memcg. `child_limits={"as_mb": ..., "nproc":
+  ...}` (dict policy, no ctor keyword) prefixes the spawn argv with a
+  `prlimit` wrapper — one shared argv for BOTH transports (a
+  preexec_fn + setrlimit alternative was rejected as thread-unsafe
+  and asyncio-dishonest); a missing prlimit binary refuses before any
+  spawn. `nproc` is per-USER on Linux and shared fleet-wide under one
+  uid — stated, not hidden; under the policy SIGKILL/SIGXCPU deaths
+  classify capacity too, so a capped child's death paces the same
+  backoff instead of laundering as a model failure. 624 -> 637 green.
+
+- **capacity_check (#63) — sense the wall before launching into it.**
+  The #60 fleet learned its ceiling by dying (19 runners into a memcg
+  holding ~4). `capacity_check={"memory_pct": 90.0, "pids_pct": 90.0}`
+  reads the process's OWN cgroup v2 usage/limit (mount resolved from
+  /proc/mounts, hybrid hosts at `.../unified`) at the shared prep seam
+  — BEFORE any spawn, both transports — and refuses with the new
+  `RangerCapacityError` carrying the MEASURED numbers. Honest
+  negatives (v1 host, hidden files, "max" = no limit) are documented
+  no-ops that PROCEED; the refusal is deliberately NOT
+  `.capacity`-classified and never retried. New module
+  `_capacity.py`, example examples/code-work/fleet_sizing.py; this
+  completes the chain — lean_env makes children cheap, child_limits
+  caps the runaway, capacity_check refuses to launch into a full box.
+  637 -> 652 green.
+
+- **ranger.Board (#68) — opt-in cross-agent visibility, phase 1.** The
+  FULL-TEXT read-back sibling of the digest-only run_log: a plain,
+  visible Python object the CALLER creates; `board.attach(agent,
+  name=...)` is a with_config clone sharing ONLY the board (fresh
+  context/costs — the #21 lesson turned into the feature contract).
+  Write seam: every COMPLETED ask/do/edit/write posts one named row;
+  errored runs and pure fact labels never post. Read seam: dialogue
+  compositions prepend the latest rows within board_budget chars,
+  framed with the debate's VERBATIM NOT-verified header — peer prose
+  enters as claims to challenge, and `_PURE_LABELS` compositions never
+  see the board (law 4). No runtime, no sockets, no durability
+  promises. New module `_board.py`, new tests/test_board.py, example
+  examples/multiagent/board.py. 652 -> 712 green.
+
+- **Release 0.11.0 — fleet reliability chain plus the shared board;
+  PyPI live again.** Version parity bumped (0.10.0 -> 0.11.0). Since
+  0.10.0: the #60/#61/#62/#63 fleet chain, the shared board (#68).
+  712 green at the tag. **The publish workflow completed for the
+  first time:** PYPI_TOKEN was configured on 2026-12-01, the v0.11.0
+  tag run produced and uploaded BOTH artifacts (wheel + sdist,
+  verified live on pypi.org — first automated release since the
+  pipeline was added in 0.6.1; PyPI's 0.7.1 -> 0.11.0 gap is the
+  honest record of the unset-token era). All v* tags publish from
+  now on; docs/PUBLISHING.md states the pipeline as the primary path.
+
+- **is_infra_failure + widened infra backoff (#72) — the
+  machine-classifiable resilience pattern for scale callers.** The
+  chain above stops the fleet's OWN walls; wave-shaped callers also
+  meet TRANSIENT outside walls. Shipped: `RangerHarnessError.transport`
+  (ECONNRESET-class stderr signatures, frozen marker tuple beside the
+  capacity one), the module-level `ranger.is_infra_failure(exc)` — ONE
+  check, True for capacity crashes, transport resets and
+  RangerTimeout (never for prompt-contract failures), false for
+  everything else — and BOTH transports pace infra-classified retries
+  on the same fixed 2.0 -> 8.0 -> 30.0 s backoff (milestones constant,
+  no backoff= option; exhaustion is still raised, just paced).
+  `RangerCapacityError` classifies True with a shed-load caveat — the
+  transport loops never re-attempt it. The caller-side wave pattern
+  (tri-state loop, caller-owned infra rules, a skip budget only
+  SUBSTANTIVE rejects may spend, one-line machine-readable abort
+  marker) ships as examples/code-work/infra_resilience.py. New file
+  tests/test_infra.py; at merge the suite reached its current 740
+  green.
