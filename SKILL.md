@@ -84,7 +84,9 @@ an exit-code boolean and does not call a model.
   durable WHAT-ran evidence plus scoped spend — without touching the
   loop code. Bounded loops also log their declared bar: every
   finished `until`/`resolve`/`fix` appends one loop-outcome record
-  with the condition text, its digest and the verdict together —
+  with the condition text, its digest — computed over the FULL
+  text even when an oversized bar is byte-clipped with an honest
+  marker — and the verdict together —
   the definition-of-done trail (issue #76;
   `test_achieved_round_two_carries_gate_command_predicate`). The log is
   tamper-evident (issue #75): each row's `prev`

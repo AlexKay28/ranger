@@ -1284,8 +1284,7 @@ pcina check clean/baselined, radon MI ≥ B and the backlog is empty.
   (tri-state loop, caller-owned infra rules, a skip budget only
   SUBSTANTIVE rejects may spend, one-line machine-readable abort
   marker) ships as examples/code-work/infra_resilience.py. New file
-  tests/test_infra.py; at merge the suite reached its current 740
-  green.
+  tests/test_infra.py; at merge the suite reached 740 green.
 
 - **Claims pinned, docs derived — README/SKILL citations + truth gates
   (#78).** Every capability claim on the narrative surfaces now cites its
