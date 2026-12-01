@@ -209,8 +209,9 @@ class TestLoopRoundsAndGates:
                               max_iter=1)
         assert res["achieved"] is True
         recs = records(log)
-        assert [r["label"] for r in recs] == ["gate", "ask", "do", "gate"]
-        pre_gate, ask_r, do_r, final_gate = recs
+        assert [r["label"] for r in recs] == \
+            ["gate", "ask", "do", "gate", "loop"]
+        pre_gate, ask_r, do_r, final_gate, loop_r = recs
         # gate records: digested COMMAND (never the text), backend-free,
         # zero costs (gates never touch the ledger), verdict carried
         for g in (pre_gate, final_gate):

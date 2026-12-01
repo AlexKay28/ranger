@@ -79,10 +79,13 @@ an exit-code boolean and does not call a model.
   parent directory refuses with `RangerError` — ranger never creates it.
   Turn it on BEFORE the long session starts: records exist only for runs
   made under the option, so a trail configured after the fact is
-  honestly partial. Line up `with_config(run_log=...)` with
+  honest partial. Line up `with_config(run_log=...)` with
   `costs_reset()` at session start and you have the full picture —
   durable WHAT-ran evidence plus scoped spend — without touching the
-  loop code. The log is tamper-evident (issue #75): each row's `prev`
+  loop code. Bounded loops also log their declared bar: every
+  finished `until`/`resolve`/`fix` appends one loop-outcome record
+  with the condition text, its digest and the verdict together —
+  the definition-of-done trail (issue #76). The log is tamper-evident (issue #75): each row's `prev`
   digest chains it to its predecessor, and `ranger.verify_chain
   (path)` reports the first broken link for YOUR audit tools.
 - `token_budget=N` on `until()`/`resolve()` bounds a loop by SPEND as

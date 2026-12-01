@@ -12,10 +12,35 @@ from ._util import (_LOG, _clip, _interrupt_payload, _kill_tree,
                     DIAGNOSIS_CLIP, APPROX_CHARS_PER_TOKEN)
 from ._contracts import (_exec_prompt, _plan_prompt, _plan_step_prompt,
                          _resolve_step_prompt)
+from ._runlog import append_run_log, loop_outcome_record
 
 # process-wide pre-loop tag counter: two rollback loops started inside
 # the same second (or two agents in one process) can never collide (#23)
 _PRELOOP_TAG_SEQ = itertools.count(1)
+
+
+def _predicate_text(goal: str, gate_cmd, condition) -> str:
+    """The caller's DECLARED definition-of-done, verbatim (issue #76).
+
+    One resolver for every bounded loop's bar, reused by the
+    `_verdict` twins (the knowledge lives HERE, next to them — law 5):
+    a gate_cmd string is the command line; a gate_cmd SEQUENCE is its
+    documented semantics ``part1 && part2 && ...`` (exactly what
+    `_gate_sequence` runs — a short-circuit AND, see its docstring);
+    else the condition claim the agent verdicts YES/NO on; else the
+    frozen goal-fallback sentence `_verdict` itself checks. Never an
+    invention: every branch quotes machinery that already gates the
+    loop mechanically (law 3), so the audit trail records the bar the
+    loop actually shipped against — the string, plus its
+    `digest_prefix` digest at the record seam — never a paraphrase.
+    """
+    if gate_cmd is not None:
+        if isinstance(gate_cmd, str):
+            return gate_cmd
+        return " && ".join(gate_cmd)
+    if condition is not None:
+        return condition
+    return f"the goal is fully achieved: {goal}"
 
 
 class LoopsMixin:
@@ -119,8 +144,8 @@ class LoopsMixin:
         if condition is not None:
             ok = self.check(condition, **ov_mechanical)
             return ok, {"kind": "condition", "ok": ok, "output": ""}
-        ok = self.check(f"the goal is fully achieved: {goal}",
-                        **ov_mechanical)
+        ok = self.check(
+            _predicate_text(goal, gate_cmd, condition), **ov_mechanical)
         return ok, {"kind": "check", "ok": ok, "output": ""}
 
     async def _verdict_async(self, goal, gate_cmd, condition, **ov):
@@ -156,7 +181,7 @@ class LoopsMixin:
             ok = await self.check_async(condition, **ov_mechanical)
             return ok, {"kind": "condition", "ok": ok, "output": ""}
         ok = await self.check_async(
-            f"the goal is fully achieved: {goal}", **ov_mechanical)
+            _predicate_text(goal, gate_cmd, condition), **ov_mechanical)
         return ok, {"kind": "check", "ok": ok, "output": ""}
 
     def _pre_loop_snapshot(self, who: str):
@@ -193,7 +218,42 @@ class LoopsMixin:
             result["rolled_back"] = False
             result["rollback"] = {"tag": snap_tag, "error": str(exc)}
 
-    def _red_result(self, bounded: tuple, base_for, snap_tag) -> dict:
+    def _loop_run_log(self, ov: dict):
+        """The loop's own run_log: per-call ov beats the instance
+        attribute — the same precedence the merged options seam
+        gives every run key (a per-call run_log=None turns the
+        outcome row off under an on-policy agent, like any run)."""
+        return ov["run_log"] if "run_log" in ov else self.run_log
+
+    def _outcome_trace(self, ov: dict, loop_kind: str, predicate: str) -> dict:
+        """The exit seams' loop-outcome trace (issue #76): what to
+        record, precomputed so the shared seams stay parameter-lean.
+        `predicate` is the caller's declared bar — see
+        `_predicate_text`; `run_log` decides alone whether anything
+        is appended (None = off, the loop records nothing)."""
+        return {"run_log": self._loop_run_log(ov),
+                "kind": loop_kind, "predicate": predicate}
+
+    def _log_loop_outcome(self, trace: dict, ok: bool, iterations: int,
+                          budget_exhausted: bool = False) -> None:
+        """Append the loop's ONE outcome row — issue #76, inert when off.
+
+        Called at every COMPLETED bounded-loop exit (achieved,
+        exhausted-red, vacuous-green, zero-round budget) so the
+        declared predicate + digest + verdict always land together;
+        an interrupted loop never completes and appends nothing.
+        Strict append like every completion seam: with a run_log
+        armed, a refused record refuses the call (never a silent
+        skip); with none armed this is a one-line no-op.
+        """
+        if trace["run_log"] is None:
+            return
+        append_run_log(trace["run_log"], loop_outcome_record(
+            trace["kind"], ok, iterations, trace["predicate"],
+            budget_exhausted))
+
+    def _red_result(self, bounded: tuple, base_for, snap_tag,
+                    outcome: "dict | None" = None) -> dict:
         """Compose a bounded loop's final result, red or green.
 
         The ONE loop-exit composition every bounded pair shares (law
@@ -206,15 +266,25 @@ class LoopsMixin:
         armed only when it did, so it decides alone). Byte-identical
         compositions for sync and async twins by construction, and
         never a fabricated success (law 3).
+
+        Issue #76: this is also the audit trail's loop-outcome seam —
+        every rounds-concluding exit appends ONE outcome row carrying
+        the declared predicate beside the final verdict (`outcome` is
+        the `_outcome_trace` dict; None keeps the composition
+        byte-identical, like an off run_log).
         """
         done, green, executed, budget_exhausted = bounded
         if done:
-            return green
-        result = base_for(executed)
-        if budget_exhausted:
-            result["budget_exhausted"] = True
-        if snap_tag is not None:
-            self._rollback_on_red(result, snap_tag)
+            result = green
+        else:
+            result = base_for(executed)
+            if budget_exhausted:
+                result["budget_exhausted"] = True
+            if snap_tag is not None:
+                self._rollback_on_red(result, snap_tag)
+        if outcome is not None:
+            self._log_loop_outcome(outcome, done, executed,
+                                   budget_exhausted)
         return result
 
     def _until_round(self, goal, gate_cmd, condition, steps, ov,
@@ -388,7 +458,10 @@ class LoopsMixin:
             self._bounded_rounds("until", max_iter, _round,
                                  _red_state, may_continue),
             lambda _executed: _red_state(),
-            snap_tag)
+            snap_tag,
+            outcome=self._outcome_trace(
+                ov, "until",
+                _predicate_text(goal, gate_cmd, condition)))
 
     def until(
         self,
@@ -464,6 +537,9 @@ class LoopsMixin:
         if pre_ok:
             _LOG.info("until pre-check · gate(%s) already green — no work needed",
                       pre_gate["kind"])
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "until",
+                _predicate_text(goal, gate_cmd, condition)), True, 0)
             return {"achieved": True, "iterations": 0, "steps": [],
                     "report": "", "already_green": True,
                     "last_gate": pre_gate}
@@ -516,7 +592,10 @@ class LoopsMixin:
             await self._bounded_rounds("until", max_iter, _round,
                                        _red_state, may_continue),
             lambda _executed: _red_state(),
-            snap_tag)
+            snap_tag,
+            outcome=self._outcome_trace(
+                ov, "until",
+                _predicate_text(goal, gate_cmd, condition)))
 
     async def until_async(
         self,
@@ -575,6 +654,9 @@ class LoopsMixin:
         if pre_ok:
             _LOG.info("until pre-check · gate(%s) already green — no work needed",
                       pre_gate["kind"])
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "until",
+                _predicate_text(goal, gate_cmd, condition)), True, 0)
             return {"achieved": True, "iterations": 0, "steps": [],
                     "report": "", "already_green": True,
                     "last_gate": pre_gate}
@@ -675,7 +757,10 @@ class LoopsMixin:
                              "plan": plan_text, "iterations": executed,
                              "report": progress["report"],
                              "last_gate": progress["last_gate"]},
-            snap_tag)
+            snap_tag,
+            outcome=self._outcome_trace(
+                ov, "resolve",
+                _predicate_text(goal, gate_cmd, condition)))
 
     def resolve(
         self,
@@ -729,12 +814,18 @@ class LoopsMixin:
         if pre_ok:
             _LOG.info("resolve pre-check · gate(%s) already green — no work needed",
                       pre_gate["kind"])
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "resolve",
+                _predicate_text(goal, gate_cmd, condition)), True, 0)
             return {"status": "ALREADY_GREEN", "goal": goal, "plan": "",
                     "iterations": 0, "report": "", "last_gate": pre_gate}
         if max_iter == 0:
             # zero-round budget: FAILED up front — no plan() call, no
             # snapshot, nothing spent beyond the pre-verdict (#26)
             _LOG.info("resolve zero-round budget · FAILED before any plan() call")
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "resolve",
+                _predicate_text(goal, gate_cmd, condition)), False, 0)
             return {"status": "FAILED", "goal": goal, "plan": "",
                     "iterations": 0, "report": "", "last_gate": pre_gate}
         snap_tag: str | None = None
@@ -790,7 +881,10 @@ class LoopsMixin:
                              "plan": plan_text, "iterations": executed,
                              "report": progress["report"],
                              "last_gate": progress["last_gate"]},
-            snap_tag)
+            snap_tag,
+            outcome=self._outcome_trace(
+                ov, "resolve",
+                _predicate_text(goal, gate_cmd, condition)))
 
     async def resolve_async(
         self,
@@ -840,12 +934,18 @@ class LoopsMixin:
         if pre_ok:
             _LOG.info("resolve pre-check · gate(%s) already green — no work needed",
                       pre_gate["kind"])
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "resolve",
+                _predicate_text(goal, gate_cmd, condition)), True, 0)
             return {"status": "ALREADY_GREEN", "goal": goal, "plan": "",
                     "iterations": 0, "report": "", "last_gate": pre_gate}
         if max_iter == 0:
             # zero-round budget: FAILED up front — no plan call, no
             # snapshot, nothing spent beyond the pre-verdict (#26)
             _LOG.info("resolve zero-round budget · FAILED before any plan() call")
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "resolve",
+                _predicate_text(goal, gate_cmd, condition)), False, 0)
             return {"status": "FAILED", "goal": goal, "plan": "",
                     "iterations": 0, "report": "", "last_gate": pre_gate}
         snap_tag: str | None = None
@@ -905,7 +1005,10 @@ class LoopsMixin:
             lambda executed: {"status": "FAILED", "problem": problem,
                               "diagnosis": diagnosis, "iterations": executed,
                               "last_gate": progress["last_gate"]},
-            snap_tag)
+            snap_tag,
+            outcome=self._outcome_trace(
+                ov, "fix",
+                _predicate_text(problem, gate_cmd, condition)))
 
     def fix(self, problem: str, gate_cmd: "str | list | None" = None,
             condition: str | None = None, max_iter: int = 3,
@@ -944,6 +1047,9 @@ class LoopsMixin:
         pre_ok, pre_gate = self._verdict(problem, gate_cmd, condition, **ov)
         if pre_ok:
             _LOG.info("fix pre-check · already green — no work needed")
+            self._log_loop_outcome(self._outcome_trace(
+                ov, "fix",
+                _predicate_text(problem, gate_cmd, condition)), True, 0)
             return {"status": "ALREADY_GREEN", "problem": problem,
                     "diagnosis": "", "iterations": 0, "last_gate": pre_gate}
         diagnosis = self.diagnose(problem, **ov)
