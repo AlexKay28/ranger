@@ -25,16 +25,14 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
 from ._runlog import (append_run_log, append_run_log_best_effort,
                       costs_delta, digest_prefix, utc_now_iso)
 from ._contracts import _PURE_LABELS
-# issue #68: the shared board — its class (the seam's type check),
-# its read-side render and its write-side completion hook, one source
-from ._board import Board, board_block, post_completed_run
+# issue #68: the shared board — its read-side render and its write-side
+# completion hook, one source; its policy validators live in the same
+# module (the _capacity.py pattern) — engine calls them at the seam
+from ._board import (board_block, post_completed_run,
+                     validate_board, validate_board_budget)
 # issue #63: the pre-spawn cgroup sensing gate + its threshold-spec
 # dict (the validator pins known keys against it) live in _capacity
 from ._capacity import _capacity_gate, _CAPACITY_FILE_SPECS
-# issue #68: the shared board's policy validators live in its own
-# module (the _capacity.py pattern) — engine calls them at the seam
-from ._board import board_block, post_completed_run, \
-    validate_board, validate_board_budget
 
 # direct binding, deliberately NOT subprocess.Popen: the sync transport
 # and gate() keep separate patch seams, so a test faking one never

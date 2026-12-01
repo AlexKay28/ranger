@@ -135,11 +135,43 @@ class _Backend:
             "set the model in its config file or pass model= explicitly"
         )
 
+    def _models_via_cli(self, argv: list, call: str,
+                        match: "str | None") -> "list[str]":
+        """Run one model-listing CLI call; return its filtered id lines.
+
+        The shared list_models seam (law 5): the opencode and pi
+        adapters ride this ONE subprocess call with their own argv —
+        the missing-CLI, timeout and failed-call error shapes and the
+        case-insensitive match filter are one implementation, so the
+        two backends' twins cannot drift.
+        """
+        try:
+            proc = subprocess.run(
+                argv,
+                capture_output=True, text=True,
+                timeout=MODELS_TIMEOUT_S,
+                encoding="utf-8", errors="replace",
+            )
+        except FileNotFoundError:
+            raise RangerHarnessError(
+                f"{self.name} CLI not found on PATH — {self.install_hint}"
+            ) from None
+        except subprocess.TimeoutExpired:
+            raise RangerTimeout(
+                f"{call} timed out after {MODELS_TIMEOUT_S}s") from None
+        if proc.returncode != 0:
+            raise RangerHarnessError(f"{call} failed:\n{proc.stderr.strip()}")
+        ids = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        if match:
+            needle = match.lower()
+            ids = [i for i in ids if needle in i.lower()]
+        return ids
+
     def check_output_schema(self, stdout: str, want_stats: bool) -> None:
         """Refuse silent schema drift (issue #32); no-op by default.
 
         Called by the transports after a successful (exit 0) run, so a
-        structured-ouput adapter can raise when its parser recognized
+        structured-output adapter can raise when its parser recognized
         NOTHING — without this guard, a harness event-format change
         would silently turn every answer into "". Text-passthrough
         adapters (stdout IS the answer) never raise here: their output
@@ -153,21 +185,27 @@ class _OpenCodeBackend(_Backend):
     name = "opencode"
     install_hint = "install it from https://opencode.ai"
 
+    def _agent_argv(self, o):
+        """The --agent argv slice: the named agent, or the plan default.
+
+        dry_run maps to opencode's read-only plan agent (law 4: a
+        permission mode, never prompt politeness) and refuses a
+        caller who also named an agent/mode — the two cannot compose.
+        """
+        agent_name = o.get("agent") or o.get("mode")
+        if not o.get("dry_run"):
+            return ["--agent", agent_name] if agent_name else []
+        if agent_name:
+            raise RangerError(
+                "dry_run maps to opencode's read-only plan agent — "
+                "clear agent/mode for this call"
+            )
+        return ["--agent", "plan"]
+
     def build_cmd(self, o, full_prompt, skill_files):
         """Assemble the `opencode run` argv; dry_run maps to the plan agent."""
         cmd = ["opencode", "run", "--model", o["model"]]
-        agent_name = o.get("agent") or o.get("mode")
-        # dry_run maps to opencode's read-only plan agent (law 4: a
-        # permission mode, never prompt politeness)
-        if o.get("dry_run"):
-            if agent_name:
-                raise RangerError(
-                    "dry_run maps to opencode's read-only plan agent — "
-                    "clear agent/mode for this call"
-                )
-            agent_name = "plan"
-        if agent_name:
-            cmd += ["--agent", agent_name]
+        cmd += self._agent_argv(o)
         if o["auto"]:
             cmd.append("--auto")
         if o["session"]:
@@ -249,26 +287,8 @@ class _OpenCodeBackend(_Backend):
 
     def list_models(self, match):
         """Model ids via `opencode models`, optionally filtered by match."""
-        try:
-            proc = subprocess.run(
-                ["opencode", "models"],
-                capture_output=True, text=True,
-                timeout=MODELS_TIMEOUT_S,
-                encoding="utf-8", errors="replace",
-            )
-        except FileNotFoundError:
-            raise RangerHarnessError(
-                f"opencode CLI not found on PATH — {self.install_hint}"
-            ) from None
-        except subprocess.TimeoutExpired:
-            raise RangerTimeout("opencode models timed out after 60s") from None
-        if proc.returncode != 0:
-            raise RangerHarnessError(f"opencode models failed:\n{proc.stderr.strip()}")
-        ids = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-        if match:
-            needle = match.lower()
-            ids = [i for i in ids if needle in i.lower()]
-        return ids
+        return self._models_via_cli(["opencode", "models"],
+                                    "opencode models", match)
 
 
 class _CodexBackend(_Backend):
@@ -461,28 +481,8 @@ class _PiBackend(_Backend):
 
     def list_models(self, match):
         """Model ids via `pi --list-models`, optionally filtered by match."""
-        try:
-            proc = subprocess.run(
-                ["pi", "--list-models"],
-                capture_output=True, text=True,
-                timeout=MODELS_TIMEOUT_S,
-                encoding="utf-8", errors="replace",
-            )
-        except FileNotFoundError:
-            raise RangerHarnessError(
-                f"pi CLI not found on PATH — {self.install_hint}"
-            ) from None
-        except subprocess.TimeoutExpired:
-            raise RangerTimeout("pi --list-models timed out after 60s") from None
-        if proc.returncode != 0:
-            raise RangerHarnessError(
-                f"pi --list-models failed:\n{proc.stderr.strip()}"
-            )
-        ids = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-        if match:
-            needle = match.lower()
-            ids = [i for i in ids if needle in i.lower()]
-        return ids
+        return self._models_via_cli(["pi", "--list-models"],
+                                    "pi --list-models", match)
 
 
 class _OpenHandsBackend(_Backend):

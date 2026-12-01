@@ -10,7 +10,8 @@ import time
 from ._util import (_LOG, _clip, _interrupt_payload, _kill_tree,
                     RangerError, GATE_OUT_CLIP,
                     DIAGNOSIS_CLIP, APPROX_CHARS_PER_TOKEN)
-from ._contracts import _exec_prompt, _plan_prompt, _plan_step_prompt
+from ._contracts import (_exec_prompt, _plan_prompt, _plan_step_prompt,
+                         _resolve_step_prompt)
 
 # process-wide pre-loop tag counter: two rollback loops started inside
 # the same second (or two agents in one process) can never collide (#23)
@@ -192,6 +193,30 @@ class LoopsMixin:
             result["rolled_back"] = False
             result["rollback"] = {"tag": snap_tag, "error": str(exc)}
 
+    def _red_result(self, bounded: tuple, base_for, snap_tag) -> dict:
+        """Compose a bounded loop's final result, red or green.
+
+        The ONE loop-exit composition every bounded pair shares (law
+        5): a completed round's result returns as-is; a red budget
+        instead gets the caller's base dict — `base_for(executed)` is
+        the honest FAILED/not-achieved shape as a function of the
+        executed round count — gains ``budget_exhausted: True`` when
+        the spend budget (not max_iter) stopped it, and restores the
+        tree when rollback_on_fail armed a snapshot (``snap_tag`` is
+        armed only when it did, so it decides alone). Byte-identical
+        compositions for sync and async twins by construction, and
+        never a fabricated success (law 3).
+        """
+        done, green, executed, budget_exhausted = bounded
+        if done:
+            return green
+        result = base_for(executed)
+        if budget_exhausted:
+            result["budget_exhausted"] = True
+        if snap_tag is not None:
+            self._rollback_on_red(result, snap_tag)
+        return result
+
     def _until_round(self, goal, gate_cmd, condition, steps, ov,
                      last_gate=None):
         """One until() round: ask a step, do it, gate it.
@@ -335,9 +360,12 @@ class LoopsMixin:
 
         Pure until()-specific orchestration: the round body, the
         cancelled-loop payload, the exhausted-budget result and the
-        optional rollback all in one place.
+        optional rollback all in one place. The interrupt payload and
+        the red base are the SAME honest shape — one `_red_state`
+        factory builds both, so the caller's interrupt note and the
+        returned red result can never disagree.
         """
-        def _interrupt_state():
+        def _red_state():
             return {"achieved": False, "iterations": len(steps),
                     "steps": steps, "report": progress["report"],
                     "last_gate": progress["last_gate"]}
@@ -356,18 +384,11 @@ class LoopsMixin:
                         "report": report, "last_gate": last_gate}
             return None
 
-        done, green, _, budget_exhausted = self._bounded_rounds(
-            "until", max_iter, _round, _interrupt_state, may_continue)
-        if done:
-            return green
-        result = {"achieved": False, "iterations": len(steps),
-                  "steps": steps, "report": progress["report"],
-                  "last_gate": progress["last_gate"]}
-        if budget_exhausted:
-            result["budget_exhausted"] = True
-        if snap_tag is not None:
-            self._rollback_on_red(result, snap_tag)
-        return result
+        return self._red_result(
+            self._bounded_rounds("until", max_iter, _round,
+                                 _red_state, may_continue),
+            lambda _executed: _red_state(),
+            snap_tag)
 
     def until(
         self,
@@ -465,9 +486,10 @@ class LoopsMixin:
         (`_bounded_rounds_awaited`) — same rounds counter, same budget
         guard, same KeyboardInterrupt payload contract, one definition.
         The red/budget_exhausted result and the optional rollback are
-        composed here, byte-identical to the sync loop's result dict.
+        composed through the shared `_red_result` seam, byte-identical
+        to the sync loop's result dict.
         """
-        def _interrupt_state():
+        def _red_state():
             return {"achieved": False, "iterations": len(steps),
                     "steps": steps, "report": progress["report"],
                     "last_gate": progress["last_gate"]}
@@ -490,18 +512,11 @@ class LoopsMixin:
                         "report": report, "last_gate": last_gate}
             return None
 
-        done, green, _, budget_exhausted = await self._bounded_rounds(
-            "until", max_iter, _round, _interrupt_state, may_continue)
-        if done:
-            return green
-        result = {"achieved": False, "iterations": len(steps),
-                  "steps": steps, "report": progress["report"],
-                  "last_gate": progress["last_gate"]}
-        if budget_exhausted:
-            result["budget_exhausted"] = True
-        if snap_tag is not None:
-            self._rollback_on_red(result, snap_tag)
-        return result
+        return self._red_result(
+            await self._bounded_rounds("until", max_iter, _round,
+                                       _red_state, may_continue),
+            lambda _executed: _red_state(),
+            snap_tag)
 
     async def until_async(
         self,
@@ -621,24 +636,17 @@ class LoopsMixin:
         Returns (report, ok, last_gate) — budget and honesty rules stay
         with the caller.
         """
-        report = self.do(
-            f"Goal: {goal}\n\n"
-            f"Approved plan to follow:\n{plan_text}\n\n"
-            "Execute the next unfinished step of the plan (or redo "
-            "a step that stayed red) and report what you changed.",
-            **ov,
-        )
+        report = self.do(_resolve_step_prompt(goal, plan_text), **ov)
         ok, last_gate = self._verdict(goal, gate_cmd, condition, **ov)
         return report, ok, last_gate
 
     def _resolve_loop(self, goal, plan_text, gate_cmd, condition, ov,
-                      max_iter, progress, snap_tag,
-                      rollback_on_fail, may_continue):
+                      max_iter, progress, snap_tag, may_continue):
         """Closures + bounded rounds for resolve(); composes FAILED.
 
         Pure resolve()-specific orchestration: the round body, the
         cancelled-loop payload, the exhausted-budget result and the
-        optional rollback all in one place.
+        optional rollback all in the shared `_red_result` seam.
         """
         def _interrupt_state():
             return {"status": "FAILED", "goal": goal, "plan": plan_text,
@@ -660,18 +668,14 @@ class LoopsMixin:
                         "report": report, "last_gate": last_gate}
             return None
 
-        done, green, iters, budget_exhausted = self._bounded_rounds(
-            "resolve", max_iter, _round, _interrupt_state, may_continue)
-        if done:
-            return green
-        result = {"status": "FAILED", "goal": goal, "plan": plan_text,
-                  "iterations": iters, "report": progress["report"],
-                  "last_gate": progress["last_gate"]}
-        if budget_exhausted:
-            result["budget_exhausted"] = True
-        if rollback_on_fail and snap_tag is not None:
-            self._rollback_on_red(result, snap_tag)
-        return result
+        return self._red_result(
+            self._bounded_rounds("resolve", max_iter, _round,
+                                 _interrupt_state, may_continue),
+            lambda executed: {"status": "FAILED", "goal": goal,
+                             "plan": plan_text, "iterations": executed,
+                             "report": progress["report"],
+                             "last_gate": progress["last_gate"]},
+            snap_tag)
 
     def resolve(
         self,
@@ -742,11 +746,11 @@ class LoopsMixin:
         may_continue = self._budget_guard(token_budget)
         return self._resolve_loop(goal, plan_text, gate_cmd, condition,
                                   ov, max_iter, progress,
-                                  snap_tag, rollback_on_fail, may_continue)
+                                  snap_tag, may_continue)
 
     async def _resolve_loop_async(self, goal, plan_text, gate_cmd, condition,
                                   ov, max_iter, progress, snap_tag,
-                                  rollback_on_fail, may_continue):
+                                  may_continue):
         """Closures + bounded rounds for resolve_async(); the loop twin.
 
         Mirrors `_resolve_loop()` round for round (the round body is
@@ -754,7 +758,8 @@ class LoopsMixin:
         frozen prompt, law 1 — and the verdict on `_verdict_async`);
         awaited by the shared `_bounded_rounds` skeleton. The FAILED
         result, `budget_exhausted` flag and the optional rollback are
-        composed exactly like the sync loop's.
+        composed through the shared `_red_result` seam, exactly like
+        the sync loop's.
         """
         def _interrupt_state():
             return {"status": "FAILED", "goal": goal, "plan": plan_text,
@@ -765,12 +770,7 @@ class LoopsMixin:
         async def _round(i):
             progress["iterations"] = i
             report = await self.do_async(
-                f"Goal: {goal}\n\n"
-                f"Approved plan to follow:\n{plan_text}\n\n"
-                "Execute the next unfinished step of the plan (or redo "
-                "a step that stayed red) and report what you changed.",
-                **ov,
-            )
+                _resolve_step_prompt(goal, plan_text), **ov)
             ok, last_gate = await self._verdict_async(goal, gate_cmd,
                                                       condition, **ov)
             progress["report"], progress["last_gate"] = report, last_gate
@@ -783,18 +783,14 @@ class LoopsMixin:
                         "report": report, "last_gate": last_gate}
             return None
 
-        done, green, iters, budget_exhausted = await self._bounded_rounds(
-            "resolve", max_iter, _round, _interrupt_state, may_continue)
-        if done:
-            return green
-        result = {"status": "FAILED", "goal": goal, "plan": plan_text,
-                  "iterations": iters, "report": progress["report"],
-                  "last_gate": progress["last_gate"]}
-        if budget_exhausted:
-            result["budget_exhausted"] = True
-        if rollback_on_fail and snap_tag is not None:
-            self._rollback_on_red(result, snap_tag)
-        return result
+        return self._red_result(
+            await self._bounded_rounds("resolve", max_iter, _round,
+                                        _interrupt_state, may_continue),
+            lambda executed: {"status": "FAILED", "goal": goal,
+                             "plan": plan_text, "iterations": executed,
+                             "report": progress["report"],
+                             "last_gate": progress["last_gate"]},
+            snap_tag)
 
     async def resolve_async(
         self,
@@ -862,16 +858,17 @@ class LoopsMixin:
         may_continue = self._budget_guard(token_budget)
         return await self._resolve_loop_async(
             goal, plan_text, gate_cmd, condition, ov, max_iter, progress,
-            snap_tag, rollback_on_fail, may_continue)
+            snap_tag, may_continue)
 
     def _fix_loop(self, problem, diagnosis, gate_cmd, condition, ov,
-                  max_iter, progress, snap_tag, rollback_on_fail,
-                  may_continue):
+                  max_iter, progress, snap_tag, may_continue):
         """Closures + bounded rounds for fix(); composes FAILED.
 
         Same contract as until()/resolve(): rounds are bounded by
         max_iter and token_budget; interruption preserves the partial
         payload; a red budget may restore the tree; FAILED is honest.
+        The FAILED result, `budget_exhausted` flag and the optional
+        rollback compose through the shared `_red_result` seam.
         """
         clipped = _clip(diagnosis, DIAGNOSIS_CLIP)
 
@@ -902,18 +899,13 @@ class LoopsMixin:
                         "last_gate": last_gate}
             return None
 
-        done, fixed, iters, budget_exhausted = self._bounded_rounds(
-            "fix", max_iter, _round, _interrupt_state, may_continue)
-        if done:
-            return fixed
-        result = {"status": "FAILED", "problem": problem,
-                  "diagnosis": diagnosis, "iterations": iters,
-                  "last_gate": progress["last_gate"]}
-        if budget_exhausted:
-            result["budget_exhausted"] = True
-        if rollback_on_fail and snap_tag is not None:
-            self._rollback_on_red(result, snap_tag)
-        return result
+        return self._red_result(
+            self._bounded_rounds("fix", max_iter, _round,
+                                 _interrupt_state, may_continue),
+            lambda executed: {"status": "FAILED", "problem": problem,
+                              "diagnosis": diagnosis, "iterations": executed,
+                              "last_gate": progress["last_gate"]},
+            snap_tag)
 
     def fix(self, problem: str, gate_cmd: "str | list | None" = None,
             condition: str | None = None, max_iter: int = 3,
@@ -959,5 +951,5 @@ class LoopsMixin:
         snap_tag = self._pre_loop_snapshot("fix") if rollback_on_fail else None
         may_continue = self._budget_guard(token_budget)
         return self._fix_loop(problem, diagnosis, gate_cmd, condition, ov,
-                              max_iter, progress, snap_tag, rollback_on_fail,
+                              max_iter, progress, snap_tag,
                               may_continue)

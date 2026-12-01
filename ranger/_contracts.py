@@ -120,6 +120,22 @@ def _exec_prompt(goal: str, step: str, last_gate: dict | None = None) -> str:
     return prompt
 
 
+def _resolve_step_prompt(goal: str, plan_text: str) -> str:
+    """Frozen resolve()-round EXECUTION prompt (the round's do() call).
+
+    The COMPLETE goal plus the approved plan travel with every round —
+    a memoryless execution call still sees the full contract (law 1).
+    Built from this one source by the sync round and the async twin
+    alike, so the seam can never fork it.
+    """
+    return (
+        f"Goal: {goal}\n\n"
+        f"Approved plan to follow:\n{plan_text}\n\n"
+        "Execute the next unfinished step of the plan (or redo "
+        "a step that stayed red) and report what you changed."
+    )
+
+
 def _search_prompt(goal: str) -> str:
     return (
         f"Search this codebase to answer: {goal}\n"
