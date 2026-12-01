@@ -41,8 +41,9 @@ pointed the agent.
 | `ranger.Ranger` | class | The agent class (below). |
 | `ranger.RangerError` | exception | Subclass of `RuntimeError`; the base of ranger's exception taxonomy. |
 | `ranger.RangerTimeout` | exception | Subclass of `RangerError`; a run exceeded its `timeout`. |
-| `ranger.RangerHarnessError` | exception | Subclass of `RangerError`; the harness CLI is missing, could not be spawned, exited with an unexpected failure, or (opencode stats mode; codex always) produced output whose event schema matched nothing (schema drift). `.capacity` is True when the failure signature is environment pressure (issue #60: SIGABRT `exit -6`, thread/resource-exhaustion stderr) — see [Errors](#errors). |
+| `ranger.RangerHarnessError` | exception | Subclass of `RangerError`; the harness CLI is missing, could not be spawned, exited with an unexpected failure, or (opencode stats mode; codex always) produced output whose event schema matched nothing (schema drift). `.capacity` is True when the failure signature is environment pressure (issue #60: SIGABRT `exit -6`, thread/resource-exhaustion stderr); `.transport` is True when stderr names a provider-side connection reset (issue #72: ECONNRESET and its phrasings). One check for both: `ranger.is_infra_failure()` — see [Errors](#errors). |
 | `ranger.RangerCapacityError` | exception | Subclass of `RangerError` (NOT of `RangerHarnessError`); the opt-in `capacity_check` policy (issue #63) measured the process's own cgroup v2 past the caller's threshold and refused the run BEFORE any spawn — a distinct pre-spawn failure that never counts as a model failure and is never retried. The message carries the measured numbers (current, max, percentage) plus a sizing suggestion — see [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing) and [Errors](#errors). |
+| `ranger.is_infra_failure(exc)` | function | ONE caller-side check: True when the exception is an INFRA failure — retryable pressure, never a verdict about the content (issue #72). True for `RangerHarnessError.capacity` / `.transport`, `RangerTimeout` and `RangerCapacityError` (with the shed-load caveat); false for everything else. See [Errors](#errors). |
 | `ranger.DEFAULT_MODEL` | str | Package-default model ID (opencode backend). |
 | `ranger.backends()` | function | Sorted names of all registered harness backends. |
 | `ranger.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
@@ -110,7 +111,7 @@ ranger.Ranger(
 | `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
 | `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
 | `backend` | `"opencode"` | which harness to drive — see Backends below |
-| `retries` | `0` | re-attempts a failed run, transport failures only (`RangerTimeout`, `RangerHarnessError`); capacity-class crashes (`RangerHarnessError.capacity`, issue #60) sleep a fixed escalating backoff (2.0 → 8.0 → 30.0 s) before each respawn, every other failure respawns instantly; prompt-contract failures (`RangerError`) never retry |
+| `retries` | `0` | re-attempts a failed run, transport failures only (`RangerTimeout`, `RangerHarnessError`); infra-classified failures (issue #72: capacity crashes `.capacity` from #60, ECONNRESET-class transport resets `.transport`, and `RangerTimeout` — one check, `ranger.is_infra_failure()`) sleep a fixed escalating backoff (2.0 → 8.0 → 30.0 s) before each respawn, every other failure respawns instantly; prompt-contract failures (`RangerError`) never retry |
 | `env` | `None` (inherit all except the always-stripped session-identity vars, issue #60) | dict merged over the child's inherited environment — see [Child process environment](#child-process-environment) |
 | `snapshots` | `False` | opt in to best-effort git snapshots before mutating commands (`do`/`edit`/`write`), making rounds recoverable via `rollback()` — see [Snapshots & rollback](#snapshots--rollback) |
 | `allow` | `None` (no restriction) | safety rail: path globs the agent MAY touch; non-empty restricts — see [Safety rails](#safety-rails) |
@@ -308,6 +309,22 @@ completes the fleet-reliability chain: `lean_env` makes each child
 cheap (no inherited config fleet), `child_limits` caps the one
 runaway that slips through, and `capacity_check` refuses to launch
 into a box that is already measured full.
+
+**Infra classification for scale callers (issue #72:
+`is_infra_failure()`).** The chain above stops the fleet's own
+walls; a wave-shaped caller still meets TRANSIENT walls from
+outside — the model provider resetting its socket (stderr's
+`ECONNRESET: The socket connection was closed unexpectedly`), runs
+killed by the clock. One check classifies every such failure:
+`ranger.is_infra_failure(exc)` — True for capacity crashes, the
+`.transport` reset class and `RangerTimeout`, never for prompt-contract
+failures (full contract: [Errors](#errors)). Both transports pace
+infra-classified retries on the same fixed 2.0 → 8.0 → 30.0 s backoff
+as capacity crashes. The caller-side wave pattern — tri-state loop,
+caller-owned infra rules (malformed review JSON, failed verify), a
+skip budget only SUBSTANTIVE rejects may spend, and the one-line
+machine-readable abort marker — is
+`examples/code-work/infra_resilience.py`.
 
 ### Per-call overrides
 
@@ -1075,9 +1092,10 @@ if not result["achieved"]:
 Behavioral contract, pinned by mocked tests: per-call `retries` honored
 (transport-class only), timeouts raise `RangerTimeout` and kill the
 process group, nonzero CLI exits raise `RangerHarnessError` with the
-stderr detail (capacity-signature crashes set `capacity=True` and pace
-retries with the same 2.0 → 8.0 → 30.0 s backoff as the sync path,
-issue #60), a missing CLI raises with the adapter's install hint, and
+stderr detail (infra-signature crashes — capacity `.capacity` or
+transport-reset `.transport` — and timeouts pace retries with the
+same 2.0 → 8.0 → 30.0 s backoff as the sync path, issues #60/#72), a
+missing CLI raises with the adapter's install hint, and
 `agent.last` / `agent.context` record exactly as the sync path does.
 Cancelling the awaitable kills the CLI subprocess — the asyncio analogue
 of the sync path's KeyboardInterrupt semantics. There is **no live
@@ -1665,16 +1683,46 @@ memory cgroup limit) or its stderr names thread/resource exhaustion
 `EAGAIN` — the pids/threads limit). Classification is honest, never
 fabricated: ordinary timeouts and harness failures keep
 `capacity=False`, and a bad model id that happens to echo those
-letters is not classified. Under `retries=`, a capacity-classified
-crash sleeps a **fixed escalating backoff before each respawn** —
-retry 1 waits **2.0 s**, retry 2 waits **8.0 s**, retry 3 and every
-later one wait **30.0 s** (memcg pressure takes tens of seconds to
-drain; the milestones are constant, documented behavior — there is no
-`backoff=` option). Every other transport failure keeps today's
-instant respawn. Law 3: backoff only PACES retries — exhaustion is
-never swallowed, and the final error after retries is the same honest
-`RangerHarnessError` (message and class unchanged, `capacity=True`).
-The async twins share the same schedule via the same seam.
+letters is not classified. Issue #72 widened the SAME seam and the
+SAME backoff: an infra-classified failure (see
+[Errors — is_infra_failure()](#infra-vs-substantive--is_infra_failure-issue-72)
+below — capacity crashes, ECONNRESET-class transport resets,
+`RangerTimeout`) sleeps a **fixed escalating backoff before each
+respawn** — retry 1 waits **2.0 s**, retry 2 waits **8.0 s**, retry 3
+and every later one wait **30.0 s** (memcg pressure takes tens of
+seconds to drain; the milestones are constant, documented behavior —
+there is no `backoff=` option). Every other transport failure keeps
+today's instant respawn. Law 3: backoff only PACES retries —
+exhaustion is never swallowed, and the final error after retries is
+the same honest `RangerHarnessError` (message and class unchanged,
+machine attributes unchanged). The async twins share the same
+schedule via the same seam.
+
+**Infra vs. substantive — `is_infra_failure()` (issue #72).** A
+scale caller loops a wave of build → review → verify steps and must
+branch, per raised exception, between INFRA (retryable pressure,
+never the content's fault) and everything else (a substantive result
+or the caller's own bug). `ranger.is_infra_failure(exc)` is the ONE
+check: True for `RangerHarnessError` with `.capacity` (issue #60) or
+`.transport` (issue #72 — stderr named ECONNRESET / "socket
+connection was closed unexpectedly" / "connection reset by peer", the
+frozen marker tuple beside the capacity one), and for
+`RangerTimeout` (a timeout says NOTHING about content quality — the
+run was killed by the clock, never judged; retry it and NEVER count
+it toward a substantive-reject budget). `RangerCapacityError`
+classifies True with a caveat: it is environment pressure so it is
+never a substantive verdict, but the transport retry loops
+deliberately never re-attempt it (issue #63 — a retry would burn
+budget into a wall the check can already measure); pace it at caller
+scale as a shed-load signal. False for everything else: plain
+`RangerError` prompt-contract failures, unclassified
+`RangerHarnessError`s, and non-Ranger exceptions. Caller-side infra
+the library cannot see (malformed review-verdict JSON, a failed
+deliverable verify like an S3 hash-mismatch) lands in the recipe, not
+the predicate. The worked adoption pattern —
+tri-state wave loop, caller-side infra rules, skip budget only on
+consecutive SUBSTANTIVE rejects, and the one-line machine-readable
+abort marker — is `examples/code-work/infra_resilience.py`.
 
 Schema-drift guard (issue #32): in opencode's JSON mode (`stats=True`,
 `--format json`) a run that exits 0 but whose non-empty stdout yields
@@ -1706,6 +1754,7 @@ any later run.
 | harness process could not be spawned (permissions, ENOEXEC, ...) | `RangerHarnessError` with cause |
 | run exits non-zero (bad model, harness error) | `RangerHarnessError` with stderr |
 | run dies on SIGABRT (`exit -6`) or stderr says `Failed to start HTTP Client thread` / `EAGAIN` | `RangerHarnessError` with stderr, `capacity=True` — retries sleep the escalating backoff (2.0 → 8.0 → 30.0 s) |
+| run's stderr names ECONNRESET / `socket connection was closed unexpectedly` / `connection reset by peer` (issue #72) | `RangerHarnessError` with stderr, `transport=True` — infra (`is_infra_failure()` True), retries sleep the SAME escalating backoff (2.0 → 8.0 → 30.0 s) |
 | `capacity_check` policy measures the own cgroup past its threshold (issue #63, measurable pre-spawn) | `RangerCapacityError` with the measured numbers — pre-spawn, never retried, never `.capacity` |
 | opencode stats run exits 0, output non-empty but no JSONL event shape matches (schema drift) | `RangerHarnessError` with the clipped raw stdout tail |
 | codex run exits 0, output non-empty but no event shape matches anywhere (no text, no thread id, no usage — schema drift) | `RangerHarnessError` with the clipped raw stdout tail |

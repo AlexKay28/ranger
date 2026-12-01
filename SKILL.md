@@ -256,6 +256,14 @@ two false-greens caught). Follow them when a ranger loop does real work.
 - **Budget `retries` for blips, not config.** Auth/token failures are
   transport-class too: `retries` will re-attempt a permanently failing
   model and burn tokens. Fix expired credentials; don't retry them.
+- **In your wave loops, branch infra vs. substantive with one check.**
+  `ranger.is_infra_failure(exc)` answers "retryable pressure, never
+  the content's fault" — capacity crashes, ECONNRESET-class transport
+  resets, `RangerTimeout` — while ordinary verdict-ish failures stay
+  false. Never spend a goal's reject budget on an infra failure, and
+  classify caller-side infra (malformed review JSON, failed verify)
+  beside it. The worked pattern:
+  `examples/code-work/infra_resilience.py` (docs/API.md, Errors).
 - **Don't bake model ids into committed scripts.** They expire, leak
   internals, and rot — pass the id per run (argv/env). (Tested by this
   very repo's hygiene gate.)

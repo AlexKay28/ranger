@@ -43,7 +43,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | File | Role |
 |---|---|
 | `ranger/__init__.py` | Slim package core: the `Ranger` class (composed FROM the six mixins below), constructor + model precedence, the package-level mock seams (`ranger.subprocess`, `ranger.os`, `ranger._Spinner`, `ranger._warn_default_model`), and the public re-exports (`debate`, `register_backend`, the exceptions) |
-| `ranger/_util.py` | Shared constants, exceptions and small helpers: the spinner, path-match predicates, process-tree kill, message clipping, the env-contract constants (session-identity strip, leanEnv allowlist) |
+| `ranger/_util.py` | Shared constants, exceptions and small helpers: the spinner, path-match predicates, process-tree kill, message clipping, the env-contract constants (session-identity strip, leanEnv allowlist), the frozen infra-failure marker tuples + the `is_infra_failure()` predicate (issues #60/#72) |
 | `ranger/_contracts.py` | Frozen prompt/parse contracts (law 2): prompt templates, verdict grammars, mechanical parsers |
 | `ranger/_backends.py` | Backend adapters — opencode, codex, pi, openhands, claude — one `build_cmd`/`parse_output` contract per CLI, plus `register_backend()` |
 | `ranger/_debate.py` | The module-level composition: the two-agent `debate()` |
@@ -52,7 +52,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `ranger/_loops.py` | `LoopsMixin`: gate evidence and verdicts, `until`/`attempt`/`resolve`/`fix` (plus their `until_async`/`resolve_async` twins over the same bounded skeleton) — bounded, mechanical, never a sympathy pass |
 | `ranger/_multi.py` | `MultiMixin`: `verify_claims`, `review`, `challenge`, `second_opinion`, `refine_with` — frozen reply contracts, adversarial by construction |
 | `ranger/_commands.py` | `CommandsMixin`: the dialogue/fact commands, async twins, `par_map` — thin frozen prompts over the transport engine |
-| `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, the child-env contract (`_child_env`: issue-#60 session-identity strip, issue-#61 lean curated mode), per-child prlimit caps (issue-#62 `child_limits`), sync+async spawn/kill/complete pipelines with capacity-crash classification + escalating retry backoff, the costs ledger |
+| `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, the child-env contract (`_child_env`: issue-#60 session-identity strip, issue-#61 lean curated mode), per-child prlimit caps (issue-#62 `child_limits`), sync+async spawn/kill/complete pipelines with infra-failure classification (capacity/transport crash signatures, issue #72's `is_infra_failure` seam) + the shared escalating retry backoff, the costs ledger |
 | `ranger/_capacity.py` | Pre-spawn cgroup v2 capacity sensing (issue #63 `capacity_check`): parse `/proc/self/cgroup`, resolve the v2 mount from `/proc/mounts` (hybrid hosts mount v2 at `.../unified`), read `memory.current`/`memory.max` and `pids.current`/`pids.max` at the own node via one file-read seam, and raise the honest pre-spawn `RangerCapacityError` with the MEASURED numbers — v1 hosts, hidden files and "no limit" are documented no-ops |
 | `ranger/_board.py` | Opt-in shared board (issue #68): a plain, visible `Board` whose rows post at the run-completion seam (one `{name, ts, label, text}` per COMPLETED ask/do/edit/write — errored/interrupted runs and pure labels never post) and read back into composed prompts of ATTACHED agents only, latest-first within `board_budget` chars, framed with the debate's NOT-verified header; `_PURE_LABELS` never read it, and no board means byte-identical compositions |
 | `tests/test_ranger.py` | Contract tests: argv shapes, prompt contracts, error paths, backend flag maps |
@@ -134,7 +134,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      17 files, 712 tests — fully mocked, ~3.5 s
+├── tests/                      18 files, 740 tests — fully mocked, ~3.5 s
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -142,7 +142,7 @@ ranger/
 
 ## Quality posture
 
-- 712 tests <!-- tests:712 -->, well under the enforced 60-second suite
+- 740 tests <!-- tests:740 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

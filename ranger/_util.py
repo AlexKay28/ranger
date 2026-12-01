@@ -99,13 +99,45 @@ _LEAN_ENV_PREFIXES = ("LC_",)
 SIGABRT_RC = -6
 CAPACITY_STDERR_MARKERS = ("failed to start http client thread", "eagain")
 
-# Escalating backoff (seconds) before a respawn attempt after a
-# capacity-classified crash: retry 1 waits 2s, retry 2 waits 8s, retry 3
+# Transport-reset classification (issue #72): the connection between
+# the harness child and the model provider died mid-stream. Field
+# evidence class from the issue, verbatim: "Error: Transport:
+# ECONNRESET: The socket connection was closed unexpectedly". The
+# three members are ONE event named three ways — each defended:
+#   econnreset                         — the errno token itself, as
+#                                        JS/TS SDKs print it; the
+#                                        provider's edge reset the TCP
+#                                        connection mid-run
+#   socket connection was closed
+#   unexpectedly                       — the SDK's human phrasing of
+#                                        the same reset, printed right
+#                                        after the token in the very
+#                                        evidence line
+#   connection reset by peer           — the POSIX strerror of
+#                                        ECONNRESET, as C-minded
+#                                        tools render the same reset
+# NETWORK transience, never a verdict about the content — the run died
+# before any answer existed, so retrying paces into transience instead
+# of laundering a provider hiccup as a model failure. Matched
+# case-insensitively as substrings of the child's combined stderr,
+# exactly like CAPACITY_STDERR_MARKERS.
+TRANSPORT_STDERR_MARKERS = ("econnreset",
+                            "socket connection was closed unexpectedly",
+                            "connection reset by peer")
+
+# Escalating backoff (seconds) before a respawn attempt after an
+# INFRA-classified failure: retry 1 waits 2s, retry 2 waits 8s, retry 3
 # and every later one wait 30s — memcg pressure takes tens of seconds
 # to drain, so the schedule escalates into the magnitude the issue-#60
-# fleet deployed in the field (30–60s consumer-level sleeps). Pacing
-# only — the final error after retries is the same honest failure
-# (law 3); non-capacity harness failures keep today's instant respawn.
+# fleet deployed in the field (30–60s consumer-level sleeps). Issue
+# #72 widened the SAME schedule (same name, same milestones — capacity
+# semantics unchanged) to every failure `is_infra_failure()` classifies:
+# capacity crashes, transport-reset signatures and `RangerTimeout` are
+# all transient pressure, and a sibling schedule would fork pacing for
+# which no field evidence exists (law 1: one seam, one schedule).
+# Pacing only — the final error after retries is the same honest
+# failure (law 3); every other harness failure keeps today's instant
+# respawn.
 CAPACITY_BACKOFF_S = (2.0, 8.0, 30.0)
 
 # Per-child resource caps (issue #62): the honest minimal set of
@@ -325,9 +357,22 @@ class RangerHarnessError(RangerError):
     decide retry PACING (the transport sleeps an escalating backoff
     before respawning into the same wall), while the class and the
     final error after retries stay exactly today's honest failure.
+
+    ``transport`` (class default ``False``, issue #72) is True when
+    the failure signature is a connection-level reset between the
+    harness child and the model provider — stderr names ECONNRESET /
+    "socket connection was closed unexpectedly" / "connection reset
+    by peer" (the FROZEN marker tuple lives beside the capacity one:
+    ``TRANSPORT_STDERR_MARKERS``). A DISTINCT attribute, never folded
+    into ``capacity``: ``.capacity`` is the issue-#60 machine contract
+    (memcg/thread exhaustion) and its docs/tests stay byte-true, while
+    a provider-side socket reset is a different species of transience
+    (network, not cgroup). Callers should not branch on either flag
+    directly — ``ranger.is_infra_failure()`` is the one umbrella.
     """
 
     capacity = False
+    transport = False
 
 
 class RangerCapacityError(RangerError):
@@ -348,7 +393,51 @@ class RangerCapacityError(RangerError):
     wall the check can already measure), so the transport retry loops
     do not catch it. Still a ``RangerError`` subclass, so existing
     ``except RangerError`` handlers keep working unchanged.
+    ``is_infra_failure()`` classifies it True (environment pressure,
+    never the content's fault) with the caveat documented there: pace
+    it at caller scale as a shed-load signal, never an instant
+    respawn — the transport already refuses to re-attempt it.
     """
+
+
+def is_infra_failure(exc: BaseException) -> bool:
+    """True when ``exc`` is an INFRA failure — retryable pressure,
+    never a verdict about the content (issue #72's ONE caller-side
+    check for scale callers).
+
+    The question a wave-shaped caller (growth-loop shaped, like the
+    grow.py fleet this issue was filed for) needs answered per raised
+    exception: "is this INFRA_RETRYABLE (not the content's fault) or
+    is it everything else (a substantive result / the caller's own
+    bug)?" One check, no per-class branches. Truth table:
+
+    | Exception | Verdict | Why |
+    |---|---|---|
+    | `RangerHarnessError` with ``.capacity`` | True | issue #60: SIGABRT / thread-exhaustion — environment pressure |
+    | `RangerHarnessError` with ``.transport`` | True | issue #72: ECONNRESET-class connection reset — network transience |
+    | `RangerTimeout` | True | a timeout says NOTHING about content quality — the run was killed by the clock, never judged; retry it and NEVER count it toward a substantive-reject budget |
+    | `RangerCapacityError` | True, with a caveat | measured-full pre-spawn refusal (issue #63): environment pressure, so it is never a substantive verdict — but the transport retry loops deliberately NEVER re-attempt it (a retry would burn budget into a wall the check can already measure). Treat it as "infra, shed load": pace it at caller scale and come back when the box drains, never as an instant-respawn retry |
+    | any other `RangerError` | False | prompt-contract/parse failures — the content (or the caller's prompt) IS the problem |
+    | `RangerHarnessError` with neither flag | False | an honest ordinary harness failure (bad exit, missing CLI, schema drift) — not classified transience |
+    | non-Ranger exceptions | False | caller-side failures are the caller's to classify (see the issue-#72 recipe: caller-side infra like malformed review JSON is classified by CALLER rules next to this predicate, never guessed here) |
+
+    Design (defended): no ``.infra`` umbrella ATTRIBUTE.
+    ``.capacity`` and ``.transport`` stay two honest, narrowly
+    measured machine facts; THIS predicate is the umbrella — so the
+    #60 ``.capacity`` contract stays byte-true (an ECONNRESET never
+    sets it), no attribute triples in classification, and a future
+    infra class is one new flag plus one row here instead of a
+    semantics-breaking rework of an existing flag. Mirrors the family's
+    shape rule: classify the failure at the shared seam
+    (``_run_failed``), read it through ONE documented public check.
+    """
+    if isinstance(exc, RangerTimeout):
+        return True
+    if isinstance(exc, RangerCapacityError):
+        return True
+    if isinstance(exc, RangerHarnessError):
+        return bool(exc.capacity or exc.transport)
+    return False
 
 
 # ---------------------------------------------------------------------- #

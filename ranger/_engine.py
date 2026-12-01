@@ -16,8 +16,10 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     UI_NOTE_CLIP,
                     UI_RETRY_CLIP, RECALL_MSG_OVERHEAD, KILL_WAIT_S,
                     SECONDS_PER_MIN, RUN_NOTE_CLIP,
-                    SESSION_ENV_STRIP, SIGABRT_RC,
-                    CAPACITY_STDERR_MARKERS, CAPACITY_BACKOFF_S,
+                    SESSION_ENV_STRIP, CAPACITY_STDERR_MARKERS,
+                    CAPACITY_BACKOFF_S,
+                    SIGABRT_RC, TRANSPORT_STDERR_MARKERS,
+                    is_infra_failure,
                     _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES,
                     _CHILD_LIMITS_SPECS, PRLIMIT_BIN, CAP_LIMIT_RCS)
 from ._runlog import (append_run_log, append_run_log_best_effort,
@@ -133,6 +135,9 @@ def _run_failed(backend: str, returncode: int, stderr: str,
     two returncodes keep today's unclassified shape: -9 is more
     often a kernel OOM-kill or an operator kill than the child's
     own limit.
+
+    Issue #72: provider-side connection resets (the frozen
+    ``TRANSPORT_STDERR_MARKERS``) set the distinct ``transport`` flag.
     """
     exc = RangerHarnessError(
         f"{backend} run failed (exit {returncode}):\n{stderr.strip()}"
@@ -143,39 +148,52 @@ def _run_failed(backend: str, returncode: int, stderr: str,
         exc.capacity = True
     elif capped and returncode in CAP_LIMIT_RCS:
         exc.capacity = True
+    if any(marker in lowered for marker in TRANSPORT_STDERR_MARKERS):
+        exc.transport = True
     return exc
 
 
 def _backoff_s(exc: BaseException, attempt: int) -> float:
     """Seconds to sleep before respawn attempt N (1-based) — pure.
 
-    Capacity-classified failures (``exc.capacity``, issue #60) pace
-    their retries on the escalating schedule ``CAPACITY_BACKOFF_S``,
-    verbatim: retry 1 waits 2.0s, retry 2 waits 8.0s, retry 3 and
-    every later one wait 30.0s — memcg pressure takes tens of seconds
-    to drain, so the schedule escalates into the magnitude the
-    issue-#60 fleet deployed in the field. EVERY other transport
-    failure keeps today's instant respawn — backoff applies to the
-    capacity signature only, and there is deliberately no
-    ``backoff=`` option: the schedule is fixed, documented behavior
-    (no signature change). Law 3: backoff PACES retries, it never
+    Issue #72 widened this seam from capacity-only to EVERY infra
+    failure ``is_infra_failure()`` classifies — capacity-class crashes
+    (``exc.capacity``, issue #60), transport-reset signatures
+    (``exc.transport``, issue #72) and ``RangerTimeout`` (a timeout is
+    transient pressure too, never a content verdict) — because the
+    issue's field evidence showed provider resets and timeouts are the
+    SAME wall-slamming pressure memcg aborts are: per-attempt pacing
+    is required before declaring the attempt dead. ALL of them pace
+    on the SAME escalating schedule ``CAPACITY_BACKOFF_S``, verbatim:
+    retry 1 waits 2.0s, retry 2 waits 8.0s, retry 3 and every later
+    one wait 30.0s — the #60 capacity schedule is UNCHANGED (same
+    name, same milestones) and the widened classes share it: one seam,
+    one schedule (law 1), and no field evidence justifies a sibling
+    tuple. ``RangerCapacityError`` never reaches here: the pre-spawn
+    refusal (issue #63) is not caught by the retry loops, so it stays
+    an honest un-retried failure even though the predicate classifies
+    it infra. EVERY other transport failure keeps today's instant
+    respawn — backoff applies to infra signatures only, and there is
+    deliberately no ``backoff=`` option: the schedule is fixed,
+    documented behavior (no signature change; issue #60 already
+    declined the option). Law 3: backoff PACES retries, it never
     swallows exhaustion; the final failure after retries is the same
     honest error either way.
     """
-    if not getattr(exc, "capacity", False):
+    if not is_infra_failure(exc):
         return 0.0
     return CAPACITY_BACKOFF_S[min(attempt - 1, len(CAPACITY_BACKOFF_S) - 1)]
 
 
 def _capacity_pause(exc: BaseException, attempt: int) -> None:
-    """Sleep the capacity backoff before a SYNC respawn (or nothing).
+    """Sleep the infra backoff before a SYNC respawn (or nothing).
 
-    The transport retry loops call this unconditionally: a
-    non-capacity failure backs off 0.0s — today's instant respawn.
+    The transport retry loops call this unconditionally: a non-infra
+    failure backs off 0.0s — today's instant respawn.
     """
     pause = _backoff_s(exc, attempt)
     if pause:
-        _LOG.info("capacity backoff %.0fs before retry attempt %d",
+        _LOG.info("infra backoff %.0fs before retry attempt %d",
                   pause, attempt)
         time.sleep(pause)
 
@@ -188,7 +206,7 @@ async def _capacity_pause_async(exc: BaseException, attempt: int) -> None:
     """
     pause = _backoff_s(exc, attempt)
     if pause:
-        _LOG.info("capacity backoff %.0fs before retry attempt %d",
+        _LOG.info("infra backoff %.0fs before retry attempt %d",
                   pause, attempt)
         await asyncio.sleep(pause)
 
@@ -1038,9 +1056,10 @@ class EngineMixin:
 
         Returns the successful CompletedProcess (exited 0). Retry
         policy: transport-class failures only — prompt-contract
-        failures (plain RangerError) never re-attempt. Capacity-class
-        crashes (issue #60: ``exc.capacity`` — SIGABRT / thread or
-        resource exhaustion) sleep the fixed escalating backoff
+        failures (plain RangerError) never re-attempt. Infra-classified
+        failures (issue #72 widens issue #60: capacity crashes,
+        transport-reset signatures, timeouts — ``is_infra_failure``)
+        sleep the fixed escalating backoff
         before each respawn; every other failure respawns instantly.
         """
         retries = prep["retries"]
@@ -1064,10 +1083,11 @@ class EngineMixin:
                 if attempt < retries:
                     attempt += 1
                     _finish("↻", "yellow", f"retry {attempt}/{retries}: {_clip(str(exc), UI_RETRY_CLIP)}")
-                    # capacity-classified crashes (issue #60) pace the
-                    # respawn: escalating backoff before re-hitting a
-                    # memory/pids-limited wall; every other failure
-                    # keeps today's instant respawn
+                    # infra-classified failures (issue #72 widens
+                    # issue #60: capacity crashes, transport-reset
+                    # signatures, timeouts — is_infra_failure) pace
+                    # the respawn on the shared escalating schedule;
+                    # every other failure keeps today's instant respawn
                     _capacity_pause(exc, attempt)
                     continue
                 raise
@@ -1135,8 +1155,9 @@ class EngineMixin:
         Returns decoded (stdout, stderr) of the successful run (exit
         0). Retry policy mirrors `_sync_transport`: transport-class
         failures only — plain RangerError never re-attempts, and
-        capacity-class crashes (issue #60: ``exc.capacity``) sleep the
-        same fixed escalating backoff before each respawn.
+        infra-classified failures (issue #72 widens issue #60:
+        capacity crashes, transport-reset signatures, timeouts)
+        sleep the same fixed escalating backoff before each respawn.
         """
         retries = prep["retries"]
         attempt = 0
@@ -1159,9 +1180,10 @@ class EngineMixin:
                     attempt += 1
                     _LOG.info("run_async retry %d/%d · %s",
                               attempt, retries, _clip(str(exc), UI_RETRY_CLIP))
-                    # capacity-classified crashes (issue #60) pace the
-                    # respawn with the same escalating schedule as the
-                    # sync twin — one seam, one schedule
+                    # infra-classified failures (issue #72 widens
+                    # issue #60: capacity crashes, transport-reset
+                    # signatures, timeouts) pace the respawn with the
+                    # same escalating schedule — one seam, one schedule
                     await _capacity_pause_async(exc, attempt)
                     continue
                 raise
