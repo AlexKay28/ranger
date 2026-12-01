@@ -26,6 +26,11 @@ reference) · [commands.md](docs/commands.md) (command catalog) ·
 [growth-log.md](docs/growth-log.md) · [live-verification.md](docs/live-verification.md)
 · [PUBLISHING.md](docs/PUBLISHING.md)
 
+Capability claims here and in SKILL.md are test-pinned: every backticked
+`test_*` name cites the suite test that proves the claim, and
+tests/test_docs.py fails if a cited test stops existing or a pinned claim
+loses its citation.
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/AlexKay28/ranger/main/docs/cheatsheet.png" alt="ranger command cheatsheet" width="760">
 </p>
@@ -170,7 +175,8 @@ runners start dying with `exit -6` (SIGABRT — a Bun/JSC failed-allocation
 abort after the memcg limit) or `Failed to start HTTP Client thread: EAGAIN`
 (pids/threads limit). ranger classifies exactly those signatures as
 capacity pressure (`RangerHarnessError.capacity`) and paces retries with a
-fixed escalating backoff (2.0 → 8.0 → 30.0 s) — but the real fix is the
+fixed escalating backoff (2.0 → 8.0 → 30.0 s;
+`test_capacity_retries_sleep_the_escalating_schedule`) — but the real fix is the
 lean-child recipe:
 
 ```python
@@ -184,11 +190,13 @@ runners = [ranger.Ranger(cwd=f"repo-{i}",
 ```
 
 `OPENCODE_SESSION_ID` (the orchestrator's own session identity) is ALWAYS
-stripped from children — a child must never bind back to your session. The
+stripped from children (`test_session_id_is_stripped_from_the_child_by_default`)
+— a child must never bind back to your session. The
 wholesale fix is the `lean_env=True` run option (per-call or
 `with_config`) — it rebuilds each child's environment from a frozen curated
 allowlist (PATH/HOME/locale/TERM/TMPDIR/SHELL/USER/LOGNAME) instead of
-`os.environ`, so nothing inherited can boot the per-runner fleet; explicit
+`os.environ`, so nothing inherited can boot the per-runner fleet
+(`test_lean_strips_invasive_inherited_vars`); explicit
 `env=` vars such as `OPENCODE_CONFIG` still ride through, and the flip of
 that inherit-everything default is deferred past 0.11.0 (operator decision,
 issue #61). Size
@@ -196,11 +204,13 @@ by budget, not hope: safe concurrency ≈ memcg limit ÷ measured per-runner RSS
 (on the field fleet this was the difference between ~4 and 19+ runners).
 Per-child resource rails compose with it: `child_limits={"as_mb": 1024,
 "nproc": 64}` (per-call or `with_config`) arms each child with its own
-rlimits via a `prlimit` wrapper, so one runaway dies at ITS limit instead
+rlimits via a `prlimit` wrapper (`test_policy_prefixes_the_sync_spawn_argv`),
+so one runaway dies at ITS limit instead
 of eating the fleet's shared budget. And sense the wall instead of
 discovering it: `capacity_check={"memory_pct": 90.0}` (per-call or
 `with_config`) reads your OWN cgroup v2 usage/limit before ANY spawn and
-refuses with `RangerCapacityError` — measured numbers in the message —
+refuses with `RangerCapacityError` — measured numbers in the message
+(`test_near_limit_memory_refuses_before_spawn_with_measured_numbers`) —
 rather than launching doomed runners; size the fleet with
 `examples/code-work/fleet_sizing.py` (safe concurrency ≈ memcg limit ÷
 per-runner RSS).
@@ -301,7 +311,8 @@ and [`examples/multiagent/multi_agent.py`](examples/multiagent/multi_agent.py).
 For a standing crew, `ranger.Board()` adds opt-in cross-agent visibility:
 agents attached to the same board post each completed dialogue report as a
 named row that later runs read back as bracketed NOT-verified claims —
-by your explicit act alone, with pure fact calls exempt on both sides.
+by your explicit act alone, with pure fact calls exempt on both sides
+(`test_completed_ask_posts_exactly_one_row`, `test_pure_labels_never_post`).
 
 ## Skills allow-list
 

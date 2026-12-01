@@ -254,6 +254,119 @@ def test_readme_carries_pypi_badges():
     assert "img.shields.io/pypi/dm/" in README_TEXT, "downloads badge missing"
 
 
+# --- doc-claim truth gates (issue #78) ---------------------------------------
+#
+# README.md and SKILL.md make capability claims; each registered claim is
+# pinned here to (a) an anchor snippet that must remain in the named doc
+# prose and (b) the pinning test(s) whose NAME must appear next to the
+# claim in that doc. Two failure modes are both mechanical now:
+# a claim losing its citation, and a citation outliving its test.
+#
+# Anchors are short verbatim fragments of the claim sentence; tests are
+# cited inline (backticked) so the prose stays prose — no claims tables.
+
+_DOC_TEXTS = {"README": README_TEXT, "SKILL": SKILL_TEXT}
+
+CLAIMS = [
+    # issue #60 — capacity classification + fixed backoff; session strip
+    ("README", "paces retries with a fixed escalating backoff",
+     ["test_capacity_retries_sleep_the_escalating_schedule"]),
+    ("SKILL", "backs off retries 2.0",
+     ["test_capacity_retries_sleep_the_escalating_schedule"]),
+    ("README", "is ALWAYS stripped from children",
+     ["test_session_id_is_stripped_from_the_child_by_default"]),
+    # issue #61 — lean_env curated child environment
+    ("README", "nothing inherited can boot the per-runner fleet",
+     ["test_lean_strips_invasive_inherited_vars"]),
+    ("SKILL", "drops every inherited OPENCODE_*/MCP/plugin var",
+     ["test_lean_strips_invasive_inherited_vars"]),
+    # issue #62 — child_limits per-child rlimits
+    ("README", "own rlimits via a `prlimit` wrapper",
+     ["test_policy_prefixes_the_sync_spawn_argv"]),
+    ("SKILL", "one runaway dies at ITS limit instead",
+     ["test_policy_prefixes_the_sync_spawn_argv"]),
+    # issue #63 — capacity_check pre-spawn sensing
+    ("README", "measured numbers in the message",
+     ["test_near_limit_memory_refuses_before_spawn_with_measured_numbers"]),
+    ("SKILL", "refuses with `RangerCapacityError` before any spawn",
+     ["test_near_limit_memory_refuses_before_spawn_with_measured_numbers"]),
+    # issue #72 — is_infra_failure, one machine-checkable branch
+    ("SKILL", "while ordinary verdict-ish failures stay",
+     ["test_issue72_econnreset_evidence_line_is_infra",
+      "test_capacity_refusal_is_infra_but_never_retried"]),
+    # issue #74 — idempotent_effectful run_log-backed replay guard
+    ("SKILL", "already landed",
+     ["test_edit_retried_after_post_write_death_noops"]),
+    ("SKILL", "No run_log, no protection",
+     ["test_run_log_off_means_no_protection_and_no_files"]),
+    # issue #75 — prev hash chain + caller-side verify_chain
+    ("SKILL", "chains it to its predecessor",
+     ["test_deleted_middle_row_breaks_at_exact_index",
+      "test_verify_chain_is_exported_caller_tooling"]),
+    # issue #76 — loop predicate rows in the run_log
+    ("SKILL", "one loop-outcome record",
+     ["test_achieved_round_two_carries_gate_command_predicate"]),
+    # issue #68 — ranger.Board opt-in cross-agent visibility
+    ("README", "pure fact calls exempt on both sides",
+     ["test_completed_ask_posts_exactly_one_row",
+      "test_pure_labels_never_post"]),
+    ("SKILL", "posts a named",
+     ["test_completed_ask_posts_exactly_one_row"]),
+    ("SKILL", "excluded on BOTH sides",
+     ["test_pure_labels_never_post",
+      "test_header_is_pinned_verbatim"]),
+]
+
+# A doc-cited test name is a BACKTICKED `test_*` token: prose paths
+# (`tests/test_x.py`) and example payloads (`"test_id"`) are not citations.
+_DOC_TEST_TOKEN = re.compile(r"(?<=`)test_[a-z0-9_]+(?=`)")
+_NORM = lambda s: " ".join(s.split())
+
+
+def _suite_test_names():
+    """Every test function defined anywhere under tests/."""
+    names = set()
+    for path in (REPO / "tests").glob("test_*.py"):
+        names.update(re.findall(r"def (test_[a-z0-9_]+)\(", path.read_text()))
+    return names
+
+
+def test_docs_cite_only_tests_that_exist():
+    """Any `test_*` name README/SKILL cite must be a real suite test.
+
+    A citation that outlives its test is exactly as dishonest as an
+    uncited claim: this gate makes every doc-cited test name resolvable,
+    so deleting/renaming a pinned test reddens the docs suite.
+    """
+    real = _suite_test_names()
+    for doc, text in _DOC_TEXTS.items():
+        ghosts = sorted(set(_DOC_TEST_TOKEN.findall(text)) - real)
+        assert not ghosts, (
+            f"{doc}.md cites tests that do not exist: {ghosts} — fix the "
+            f"citation or the suite, they must not drift"
+        )
+
+
+def test_capability_claims_stay_pinned_to_their_tests():
+    """Every registered capability claim keeps its anchor AND citation.
+
+    The registry is the curated enumerable of the claims the narrative
+    docs make: drop the anchor (claim rewritten away) or the cited test
+    name from the doc prose and this gate fails — docs are derived
+    artifacts, not marketing.
+    """
+    for doc, anchor, tests in CLAIMS:
+        text = _NORM(_DOC_TEXTS[doc])
+        assert _NORM(anchor) in text, (
+            f"{doc}.md lost the claim anchor {anchor!r} — rewrite the "
+            f"registry entry with the new prose or restore the claim"
+        )
+        missing = [t for t in tests if f"`{t}`" not in text]
+        assert not missing, (
+            f"{doc}.md claim {anchor!r} lost its test citations: {missing}"
+        )
+
+
 # --- ARCHITECTURE.md count gate ---------------------------------------------
 
 def test_architecture_test_count_marker_matches_reality():
