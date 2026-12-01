@@ -217,7 +217,6 @@ def verify_chain(run_log) -> dict:
     return {"ok": True, "rows": len(lines), "broken_at": None}
 
 
-
 def target_digest(path) -> "str | None":
     """SHA-256 prefix (SHA_PREFIX chars) of ONE file's bytes, or None.
 

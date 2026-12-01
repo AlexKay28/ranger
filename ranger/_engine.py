@@ -12,7 +12,7 @@ from pathlib import Path
 
 from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     _RUN_KEYS, _normalize_env_names, RangerError,
-                    RangerTimeout, RangerHarnessError, RangerCapacityError,
+                    RangerTimeout, RangerHarnessError,
                     UI_NOTE_CLIP,
                     UI_RETRY_CLIP, RECALL_MSG_OVERHEAD, KILL_WAIT_S,
                     SECONDS_PER_MIN, RUN_NOTE_CLIP,
@@ -22,7 +22,7 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     is_infra_failure,
                     _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES,
                     _CHILD_LIMITS_SPECS, PRLIMIT_BIN, CAP_LIMIT_RCS)
-from ._runlog import (costs_delta, log_run_error, log_run_ok)
+from ._runlog import log_run_error, log_run_ok
 from ._contracts import _PURE_LABELS, _EFFECT_OV_KEY
 # issue #74: the idempotent-effectful replay machinery — one module
 # (the _board.py pattern), ONE engine hook over it; the record seam

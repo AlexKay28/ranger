@@ -98,7 +98,6 @@ def _warn_default_model() -> None:
     )
 
 
-
 class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
              CommandsMixin, EngineMixin):
     """A runnable coding agent backed by a headless harness CLI.
