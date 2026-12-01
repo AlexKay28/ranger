@@ -25,7 +25,14 @@ edited row breaks a link `verify_chain` (below) can pinpoint. The
 chain adds ONE key per row and nothing else; consumers that ignore
 unknown keys are unaffected, and with no `run_log` anywhere nothing
 changes at all. `verify_chain` is caller-tooling ONLY — never called
-inside the library (law 4 holds).
+inside the library (law 4 holds). Row-size truth (post-0.12.0
+review): every append is checked against the FROZEN `_MAX_ROW_BYTES`
+cap — within the cap one row is one buffered write ahead of the
+fsync (a crashed process cannot tear it), an over-cap row refuses
+loudly (strict) or skips with a logged reason (best-effort), and the
+two unbounded caller-text fields (`predicate`, `last_gate` output)
+are clipped with an honest marker so legitimate rows stay under the
+cap.
 Issue #76 completes the loop evidence story: every FINISHED
 bounded loop (until/resolve/fix, both transports) appends ONE
 loop-outcome record (`loop_outcome_record` below) carrying the
@@ -79,6 +86,38 @@ _TAIL_WINDOW = 8192
 #: hand (named for pcina's hardcode gate — a recipe constant, frozen)
 _TAIL_GROWTH = 8
 
+#: FROZEN row-size cap (review round after 0.12.0): the largest row
+#: the log accepts, in UTF-8 bytes INCLUDING the trailing newline.
+#: `open(path, "a")` hands the writer an 8192-byte stdio buffer —
+#: `_TAIL_WINDOW`'s own size — so a row of at most 4096 bytes plus its
+#: newline flushes as ONE write(2) ahead of the fsync; an over-cap
+#: row could straddle two write(2) calls before the fsync, where a
+#: crash leaves a torn record. 4096 = `_TAIL_WINDOW // 2` is the
+#: honest seam: roomy for every record ranger builds (the two
+#: unbounded caller-text fields are clipped to half of it, leaving
+#: >1.5 KB of headroom around the flattened record) while keeping
+#: every row far from the flush boundary. Strict appends REFUSE an
+#: over-cap row loudly (law 3); best-effort appends skip it and log
+#: why — a torn row would only ever be detectable, never preventable.
+#: Side effect (bounds the pathological tail growth of the review):
+#: `_MAX_ROW_BYTES` is half `_TAIL_WINDOW`, so every row ranger writes
+#: fits the tail reader's FIRST window — `_tail_window_lines`' growth
+#: loop is reachable only by foreign or forged over-window lines.
+_MAX_ROW_BYTES = _TAIL_WINDOW // 2
+
+#: FROZEN clip budget for the two unbounded caller-text fields a row
+#: can carry — the loop outcome's `predicate` (the caller's declared
+#: bar, issue #76) and the riding `last_gate` output (a gate CLI's
+#: text; a fat failing test suite's output is the REACHABLE case).
+#: Half of `_MAX_ROW_BYTES`, so the flattened record stays
+#: comfortably under the row cap. The clip is MARKED, never silent.
+_EVIDENCE_CLIP_BYTES = _MAX_ROW_BYTES // 2
+
+#: the honest truncation marker: a clipped field ends with this, and
+#: the row also carries a boolean key so tools can tell without
+#: parsing prose. Frozen like a prompt template (law 2).
+_EVIDENCE_CLIP_MARK = " …[clipped]"
+
 #: in-process chain-append mutex: the read-tail + append pair must be
 #: atomic or two par_map/async completions could both chain onto the
 #: same predecessor. Never held across I/O waits longer than the pair.
@@ -120,10 +159,20 @@ def _tail_window_lines(fh, end: int):
     """The file's bytes from `fh` down to a provably-full last line.
 
     Called on a file opened for reading, positioned anywhere: the
-    window grows (`start == 0` or a newline inside the chunk) until
-    the chunk's last non-blank line is guaranteed whole, so an
-    oversized record (a fat `last_gate` output) can never be
+    window grows (`start == 0` or a newline STRICTLY INSIDE the
+    chunk) until the chunk's last non-blank line is guaranteed whole,
+    so an oversized record (a fat `last_gate` output, or — post
+    row-cap — a foreign or forged over-window line) can never be
     mis-digested as a partial line.
+
+    Review-round fix: the chunk's TERMINAL newline proves only that
+    the tail ENDS, not that its last line BEGAN inside the window —
+    a line larger than `_TAIL_WINDOW` (which ranger itself can no
+    longer write, `_MAX_ROW_BYTES` being half the window) previously
+    returned a fragment as if it were the whole row. The growth loop
+    is therefore `start == 0` or an INTERIOR newline, and it is
+    bounded: `_TAIL_GROWTH` doubling ends the moment the window
+    start hits 0, i.e. after log₂(file/window) steps at worst.
     """
     window = _TAIL_WINDOW
     while True:
@@ -131,8 +180,10 @@ def _tail_window_lines(fh, end: int):
         fh.seek(start)
         chunk = fh.read()
         # the last line is seen whole when the window start is 0 or a
-        # newline falls inside the chunk (a later line = whole tail)
-        if start == 0 or b"\n" in chunk:
+        # newline falls strictly inside the chunk (a later line = a
+        # whole tail); the terminal newline alone is NOT proof — the
+        # line may have started before the window
+        if start == 0 or b"\n" in chunk[:-1]:
             return chunk
         window *= _TAIL_GROWTH
 
@@ -292,6 +343,29 @@ def digest_fields(prep: dict) -> dict:
             "after_digest": after}
 
 
+def _clip_evidence(text: str) -> "tuple[str, bool]":
+    """(text within `_EVIDENCE_CLIP_BYTES`, was-clipped) — the honest mark.
+
+    The two caller-text fields a row can carry (`predicate`,
+    `last_gate` output) are unbounded by nature, so rows need them
+    bounded or the writer's row cap (see `_MAX_ROW_BYTES`) would turn
+    a fat-but-legitimate outcome or gate output into a refused append.
+    The clip is UTF-8-byte-honest (a truncated multi-byte char is
+    dropped, never left half-written) and always MARKED: the returned
+    text ends with `_EVIDENCE_CLIP_MARK` and the caller stamps a
+    boolean key on the record — a clipped field is never silently
+    presented as the full text. Digests stay over the FULL text at
+    the record seams: the digest is the byte-exact evidence, and it
+    must let the caller who DECLARED the text recompute and compare.
+    """
+    data = text.encode("utf-8", errors="replace")
+    if len(data) <= _EVIDENCE_CLIP_BYTES:
+        return text, False
+    room = _EVIDENCE_CLIP_BYTES - len(_EVIDENCE_CLIP_MARK.encode("utf-8"))
+    keep = data[:room].decode("utf-8", errors="ignore")
+    return keep + _EVIDENCE_CLIP_MARK, True
+
+
 def loop_outcome_record(loop_kind: str, ok: bool, iterations: int,
                         predicate: str,
                         budget_exhausted: bool = False) -> dict:
@@ -316,7 +390,22 @@ def loop_outcome_record(loop_kind: str, ok: bool, iterations: int,
     deliberately NO costs_delta — the loop spans many runs, each of
     which already recorded its own honest delta; a zero here would
     be a fabricated measurement.
+
+    Row-cap honesty (review round after 0.12.0): the predicate can
+    be arbitrarily long caller text, and a row larger than the
+    writer's buffer is the one reachable torn-write hole — so an
+    over-budget predicate is CLIPPED to `_EVIDENCE_CLIP_BYTES`, the
+    row gains `predicate_clipped: true` and the clipped text ends
+    with the frozen clip mark, so a reader can never mistake a
+    head excerpt for the full bar. `predicate_digest` is computed
+    over the FULL text before clipping — decided and defended: the
+    digest is the only byte-exact evidence on the row, and the
+    caller who declared the predicate recomputes it from THEIR full
+    text; hashing the clipped head would make every clipped row fail
+    their audit-compare. A clipped row therefore still lets a reader
+    verify "this exact declared bar checked here" mechanically.
     """
+    predicate_text, clipped = _clip_evidence(predicate)
     record = {
         "ts": utc_now_iso(),
         "label": "loop",
@@ -326,9 +415,11 @@ def loop_outcome_record(loop_kind: str, ok: bool, iterations: int,
         "status": "ok",
         "ok": bool(ok),
         "iterations": iterations,
-        "predicate": predicate,
+        "predicate": predicate_text,
         "predicate_digest": digest_prefix(predicate),
     }
+    if clipped:
+        record["predicate_clipped"] = True
     if budget_exhausted:
         record["budget_exhausted"] = True
     return record
@@ -365,7 +456,16 @@ def run_record(agent, prep: dict, status: str,
         record["error"] = error
     gate_ev = getattr(agent, "_gate_last", None)
     if gate_ev is not None:
-        record["last_gate"] = {"ok": gate_ev[0], "output": gate_ev[1]}
+        # row-cap honesty: gate CLI output is unbounded caller-side
+        # text (a fat failing-suite tail is the reachable case), so
+        # the recorded excerpt is clipped with the honest mark —
+        # `self._gate_last` itself stays FULL (until()'s retry prompt
+        # and the caller's evidence dict keep today's text); only the
+        # ROW is bounded. Unclipped outputs keep today's exact shape.
+        out, clipped = _clip_evidence(gate_ev[1])
+        record["last_gate"] = {"ok": gate_ev[0], "output": out}
+        if clipped:
+            record["last_gate"]["clipped"] = True
     return record
 
 
@@ -419,11 +519,26 @@ def _chained_append(path: Path, record: dict) -> None:
     Under the module's in-process mutex (`_CHAIN_LOCK`) so the
     read-tail + append pair is atomic for THIS process's threads —
     par_map/async completions can never both chain onto the same
-    predecessor. See `append_run_log` for the full contract.
+    predecessor. Row cap: the serialized UTF-8 line (newline
+    included) is checked against the FROZEN `_MAX_ROW_BYTES` BEFORE
+    any byte is written — an over-cap row REFUSES here (the strict
+    seams raise it to the caller; the best-effort seams catch and
+    log it), because an over-cap row could straddle two write(2)
+    calls and leave a torn record a crashed process would otherwise
+    only ever be detectable, never preventable. See
+    `append_run_log` for the full contract.
     """
     with _CHAIN_LOCK:
         record["prev"] = _tail_digest(path)
         line = json.dumps(record, ensure_ascii=False) + "\n"
+        payload = line.encode("utf-8")
+        if len(payload) > _MAX_ROW_BYTES:
+            raise RangerError(
+                f"run_log row is {len(payload)} UTF-8 bytes, over the "
+                f"frozen {_MAX_ROW_BYTES}-byte row cap — refusing to "
+                "write a row that could tear across buffered writes; "
+                "clip the row's unbounded text fields"
+            )
         try:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(line)
@@ -443,8 +558,18 @@ def append_run_log(run_log, record: dict) -> None:
     """Append ONE JSONL record with OS-level append semantics.
 
     Open in "a" mode, one single write of the record line, flush +
-    fsync, close — concurrent agents appending to one shared file stay
-    line-atomic, and a crashed process cannot leave a torn record.
+    fsync, close. Honest atomicity claim (trued after the 0.12.0
+    review): rows are CLAMPED to the FROZEN `_MAX_ROW_BYTES` before
+    any byte is written, so the encoded row plus its newline fits ONE
+    buffered write — within the cap, the single write + fsync keeps
+    concurrent agents appending to one shared file line-atomic and a
+    crashed process cannot tear a record. An over-cap row REFUSES
+    here (strict seams raise; best-effort seams skip and log why) —
+    a row that would not fit one write could tear, and refusing is
+    the only honest alternative to a detectable-later torn tail. The
+    same cap keeps `_tail_window_lines` from pathological growth:
+    `_MAX_ROW_BYTES` is half `_TAIL_WINDOW`, so every compliant row
+    fits the tail reader's first window without any widening loop.
 
     Chain choreography (issue #75): the previous row's digest is
     read from the file's tail and stamped into the record as `prev`
@@ -454,9 +579,11 @@ def append_run_log(run_log, record: dict) -> None:
     never cached; one process's mutex covers its par_map/async
     completions, but a second PROCESS racing the tail read can only
     produce one broken LINK at the raced row — which is precisely
-    what `verify_chain` exists to detect. A best-effort append that
-    FAILS simply never lands; the next strict append re-reads the
-    tail — no silent permanent gap.
+    what `verify_chain` exists to detect (and it reports any residual
+    anomaly, including a torn tail from a foreign writer). A
+    best-effort append that FAILS — including a refused over-cap row
+    — simply never lands; the next strict append re-reads the tail,
+    so there is no silent permanent gap.
 
     Refusal contract (documented decision): the first append to a path
     whose PARENT DIRECTORY does not exist raises RangerError — ranger

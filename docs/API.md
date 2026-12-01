@@ -102,7 +102,7 @@ ranger.Ranger(
 | `skills_budget` | `None` (per-call / `with_config`, no ctor param) | opt-in cap (chars) per skill file INLINED into the prompt (codex/claude/openhands); native file-attachment backends (opencode, pi) send full files through their own channel — unaffected. A clipped excerpt ends with a marker naming the full file path. `agent.with_config(skills_budget=...)` keeps it as a policy |
 | `evidence` | `None` (per-call / `with_config`, no ctor param) | opt-in richer `check()` return: with `evidence=True`, `check()` / `check_async()` return `{"ok": bool, "evidence": str}` — the one short evidence line the frozen prompt allows after the YES/NO verdict — instead of the bare bool. Inert for every other command |
 | `env_deny` | `None` (per-call / `with_config`, no ctor param) | child-env safety rail: list of environment NAMES removed from the spawned harness CLI's environment, stripped AFTER the `env=` overlay — an explicit `env={"NAME": ...}` cannot smuggle a denied name back in. Names absent from the environment are silent no-ops. Applies to the harness child runs (sync and async twins); `gate()` and ranger's own git plumbing keep today's env. Like `skills_budget`/`evidence` there is no ctor keyword (the ctor sits at its parameter budget), so keep a policy with `with_config(env_deny=[...])` or assign the attribute |
-| `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`, with `error` naming the exception class on failures) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Every record also carries `prev` — the SHA-256 digest of the previous row's on-disk line (the first row digests a frozen genesis sentinel), forming a tamper-evident hash chain your tools can audit with `ranger.verify_chain()` (issue #75). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync) — concurrent agents sharing one file stay line-atomic. ranger never reads the log back. The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
+| `run_log` | `None` (per-call / `with_config`, no ctor param) | opt-in run audit trail: path of a JSONL file that grows by ONE honest record per COMPLETED run (sync and async twins — so every `until`/`resolve`/`fix` round) and per completed `gate()` evaluation. Records carry a UTC timestamp, the label, backend + model, a prompt DIGEST only (rendered-prompt char count + a 16-char SHA-256 prefix — never the text), `last_gate` when a gate verdict exists at record time, `status` (`"ok"`/`"error"`/`"retry"` — the replay guard's per-attempt records; the `error` field names the exception class on failure and retry rows) and the per-run `costs_delta` (the `agent.costs` shape, after minus before). Every FINISHED bounded loop also appends exactly one loop-outcome row (`label: "loop"`) carrying the caller's declared predicate beside the final verdict (issue #76 — see [The definition-of-done trail](#run-audit-log)). Every record also carries `prev` — the SHA-256 digest of the previous row's on-disk line (the first row digests a frozen genesis sentinel), forming a tamper-evident hash chain your tools can audit with `ranger.verify_chain()` (issue #75). Append-only with OS-level append semantics (open `"a"`, one write, flush+fsync; rows clamped to the frozen `_MAX_ROW_BYTES` cap so one row is one buffered write) — concurrent agents sharing one file stay line-atomic within the cap, and `verify_chain` reports any residual anomaly. ranger never reads the log back for anything ambient; the one policy-gated exception is the `idempotent_effectful` replay guard (issue #74 — by explicit opt-in it reads its own label/envelope-matching records; no run_log defined means no read-back anywhere). The value is validated at the shared options seam (`ValueError` on non-path/empty/`"None"` values, before any snapshot or agent work); a missing PARENT DIRECTORY refuses at the first append with `RangerError` — ranger never creates the directory. Off by default: zero behavior change, zero filesystem effects. No ctor keyword (parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(run_log=...)` or assign the attribute. See [Run audit log](#run-audit-log) |
 | `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is deferred past 0.11.0** (operator decision, issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
 | `child_limits` | `None` (per-call / `with_config`, no ctor param) | opt-in per-child resource rails (issue #62): a dict like `{"as_mb": 1024, "nproc": 64}` arms ONE harness child with its own rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...` argv wrapper, so a runaway dies at ITS limit instead of tripping the fleet's shared memcg. Keys (each kernel-honest): `as_mb` (RLIMIT_AS in MiB), `cpu_s` (RLIMIT_CPU in seconds — a spin becomes a loud SIGXCPU), `nproc` (RLIMIT_NPROC — Linux counts PER-USER), `nofile` (RLIMIT_NOFILE). Validated at the shared options seam (`ValueError` on non-dict/unknown key/non-positive-int, before any spawn). See [Per-child resource caps](#per-child-resource-caps). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`); keep a policy with `with_config(child_limits=...)` or assign the attribute |
 | `capacity_check` | `None` (per-call / `with_config`, no ctor param) | opt-in pre-spawn capacity sensing (issue #63): a dict like `{"memory_pct": 90.0, "pids_pct": 90.0}` makes ranger read the process's OWN cgroup v2 usage/limit (`memory.current`/`memory.max`, `pids.current`/`pids.max` — the entry located via `/proc/self/cgroup`, the v2 mount resolved from `/proc/mounts`, with the standard `/sys/fs/cgroup` as fallback: hybrid hosts mount v2 at `.../unified`) at the shared prep seam — BEFORE any spawn, on BOTH transports — and REFUSE the run with `RangerCapacityError` when usage already exceeds the threshold percentage of max, instead of launching doomed children to learn the ceiling. Values are percentages in (0, 100]; validated at the shared options seam (`ValueError` before any snapshot or spawn). Honest negatives are documented no-ops that PROCEED, never a fabricated verdict and never a failed run: cgroup v1 hosts, hidden/unreadable cgroup or proc files, and `"max"` = no limit (nothing to refuse against). The refusal is a distinct pre-spawn failure — NOT `RangerHarnessError.capacity` — and is never retried. See [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing). No ctor keyword (the parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`/`child_limits`); keep a policy with `with_config(capacity_check=...)` or assign the attribute |
@@ -830,8 +830,15 @@ so they record nothing (same honesty as the costs ledger).
   appends exactly one record `"label": "loop"`, `"kind": "until" |
   "resolve" | "fix"`. Beside the final verdict it carries `ok`, the
   rounds `iterations`, **`predicate` — the caller's declared bar,
-  verbatim text** — and **`predicate_digest`** (the same 16-hex
-  SHA-256 prefix family as `prompt_sha`). `backend`/`model` stay
+  text** — and **`predicate_digest`** (the same 16-hex
+  SHA-256 prefix family as `prompt_sha`, computed over the FULL
+  declared text). An over-budget predicate (unbounded caller text)
+  is clipped at the frozen byte budget: the row gains
+  `predicate_clipped: true`, the text ends with the frozen
+  `…[clipped]` mark, and `predicate_digest` stays over the full
+  text — a clipped bar is never presented whole, and the caller's
+  audit-compare is exact.
+  `backend`/`model` stay
   `null` (no subprocess, no model — like `gate` records) and there
   is deliberately no `costs_delta`: the loop spans runs that each
   recorded their own delta, and a zero here would be a fabricated
@@ -843,9 +850,30 @@ so they record nothing (same honesty as the costs ledger).
   goal-fallback sentence `"the goal is fully achieved: {goal}"`
   when neither was declared. Interrupted loops never complete and
   record nothing.
-- Appendix semantics: open `"a"`, one write, flush + fsync —
-  concurrent agents appending to one shared file stay line-atomic,
-  and a crashed process cannot tear a record.
+- Appendix semantics: open `"a"`, one write, flush + fsync. Honest
+  atomicity (trued after the 0.12.0 review): rows are pre-checked
+  against the FROZEN `_MAX_ROW_BYTES` cap (4096 UTF-8 bytes, newline
+  included — half the tail reader's `_TAIL_WINDOW`), so the encoded
+  row plus its newline fits ONE buffered write: within the cap the
+  single write + fsync keeps concurrent agents appending to one
+  shared file line-atomic and a crashed process cannot tear a record.
+  An over-cap row never lands: strict appends REFUSE it loudly
+  (`RangerError` quoting the size and the bound, law 3), best-effort
+  appends skip it and log why — a row that could straddle two
+  buffered writes would tear on crash, and refusal is the only
+  honest alternative. The clamp also bounds tail reading: every
+  compliant row fits the first read window, so the tail reader's
+  growth loop is reachable only by foreign or forged oversized lines
+  (a torn or forged line is still just a broken link to
+  `verify_chain`). A second PROCESS racing the tail read can at
+  worst leave one detectable broken LINK at the raced row. The two
+  unbounded caller-text fields are clipped so legitimate rows stay
+  under the cap: an over-budget `predicate` or `last_gate` output is
+  cut at the frozen byte budget, ends with the frozen `…[clipped]`
+  mark and its row carries a boolean (`predicate_clipped` /
+  `last_gate.clipped`) — a clipped field is never presented as the
+  full text, and `predicate_digest` still covers the FULL declared
+  text so your audit-compare stays exact.
 - **Tamper evidence — the `prev` hash chain (issue #75).** Every
   record carries `prev`, the SHA-256 digest of the previous row's
   on-disk JSON line (raw bytes between newlines, exactly as

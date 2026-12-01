@@ -44,7 +44,13 @@ CTOR_PARAMS = [
 MODULE_PUBLIC = ["Ranger", "RangerError", "DEFAULT_MODEL", "register_backend",
                  "backends", "debate", "__version__",
                  # issue #75: the caller's tamper-evidence check
-                 "verify_chain"]
+                 "verify_chain",
+                 # issue #72: the ONE machine-classifiable infra check —
+                 # exported from the package, so the docs gate covers it
+                 "is_infra_failure",
+                 # issue #68: the shareable board object — a module-level
+                 # export (like debate), documented as `ranger.Board`
+                 "Board"]
 
 
 def test_api_documents_every_public_method():

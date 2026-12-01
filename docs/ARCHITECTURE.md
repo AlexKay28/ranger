@@ -115,7 +115,8 @@ ranger/
 │   ├── multiagent/             two-agent interaction patterns
 │   ├── backends/               harness adapters, parallel search
 │   └── README.md               the organized index (every file is main-guarded)
-├── ranger/                     the package — 14 modules:
+├── ranger/                     the package — 14 _-modules plus the
+│                               __init__.py facade (15 files):
 │   ├── __init__.py             slim core: class assembly, ctor, mock seams, exports
 │   ├── _contracts.py           frozen prompts + verdict grammars (law 2)
 │   ├── _backends.py            5 CLI adapters + register_backend() (labeled seam)
@@ -146,7 +147,7 @@ ranger/
 
 ## Quality posture
 
-- 800 tests <!-- tests:800 -->, well under the enforced 60-second suite
+- 810 tests <!-- tests:810 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before
