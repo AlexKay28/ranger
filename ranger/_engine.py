@@ -22,9 +22,13 @@ from ._util import (DEFAULT_MODEL, _LOG, _c, _clip, _kill_tree,
                     is_infra_failure,
                     _LEAN_ENV_KEYS, _LEAN_ENV_PREFIXES,
                     _CHILD_LIMITS_SPECS, PRLIMIT_BIN, CAP_LIMIT_RCS)
-from ._runlog import (append_run_log, append_run_log_best_effort,
-                      costs_delta, digest_prefix, utc_now_iso)
-from ._contracts import _PURE_LABELS
+from ._runlog import (costs_delta, log_run_error, log_run_ok)
+from ._contracts import _PURE_LABELS, _EFFECT_OV_KEY
+# issue #74: the idempotent-effectful replay machinery — one module
+# (the _board.py pattern), ONE engine hook over it; the record seam
+# (`run_record`/`append_run_log*`) lives in `_runlog`, its home
+from ._effect import (_EffectAlreadyApplied, noop_completion, payload_for,
+                      record_attempt, validate_idempotent_effectful)
 # issue #68: the shared board — its read-side render and its write-side
 # completion hook, one source; its policy validators live in the same
 # module (the _capacity.py pattern) — engine calls them at the seam
@@ -207,6 +211,12 @@ async def _capacity_pause_async(exc: BaseException, attempt: int) -> None:
         _LOG.info("infra backoff %.0fs before retry attempt %d",
                   pause, attempt)
         await asyncio.sleep(pause)
+
+
+# issue #74: the idempotent-effectful replay machinery — one module
+# (the _board.py pattern), ONE engine hook over it; the transports
+# import `_EffectAlreadyApplied` so their except clauses can intercept
+# the no-op signal before the generic RangerError handler.
 
 
 def _child_limits_argv(limits: dict) -> "list[str]":
@@ -436,55 +446,18 @@ class EngineMixin:
         opts.update({k: v for k, v in ov.items() if k in _RUN_KEYS})
         return opts
 
-    def _run_record(self, prep: dict, status: str,
-                    error: "str | None" = None) -> "dict | None":
-        """One honest audit record for an agent run; None when off.
+    def _effect_replay_check(self, prep: dict,
+                             exc: BaseException) -> None:
+        """Issue #74's ONE replay-decision hook — mechanical verdicts only.
 
-        The record digests the rendered prompt (char count + SHA-256
-        prefix — never the text), names the backend/model and carries
-        the per-run costs delta; `last_gate` rides along when a gate
-        verdict exists at record time (loop rounds), and an error run
-        names its exception class instead of guessing a status.
+        Called by BOTH retry ladders at the same position relative to
+        the pause twins: after the backoff, BEFORE the re-spawn, once
+        per retry attempt. The body lives in `_effect`
+        (`record_attempt`): unarmed returns in one line (today's
+        behavior, byte-identical), armed appends the failed attempt's
+        best-effort "retry" record then `replay_verdict` decides.
         """
-        if prep["o"].get("run_log") is None:
-            return None
-        record = {
-            "ts": utc_now_iso(),
-            "label": prep["label"],
-            "backend": prep["backend"],
-            "model": prep["o"]["model"],
-            "prompt_chars": len(prep["full_prompt"]),
-            "prompt_sha": digest_prefix(prep["full_prompt"]),
-            "status": status,
-            "costs_delta": costs_delta(prep["costs_before"], self._costs),
-        }
-        if error is not None:
-            record["error"] = error
-        gate_ev = getattr(self, "_gate_last", None)
-        if gate_ev is not None:
-            record["last_gate"] = {"ok": gate_ev[0], "output": gate_ev[1]}
-        return record
-
-    def _run_log_ok(self, prep: dict) -> None:
-        """append_run_log for a COMPLETED run — refusals propagate.
-
-        A run_log whose parent directory is missing fails the run
-        here (law 5): the append is the completion seam itself, so a
-        refused record means a refused run — never a silent skip.
-        """
-        record = self._run_record(prep, "ok")
-        if record is not None:
-            append_run_log(prep["o"]["run_log"], record)
-
-    def _run_log_error(self, prep: dict, exc: BaseException) -> None:
-        """Best-effort error record for a refused/errored run.
-
-        The original exception keeps traveling untouched: a broken
-        run_log must never mask why the run actually failed.
-        """
-        record = self._run_record(prep, "error", type(exc).__name__)
-        if record is not None:
-            append_run_log_best_effort(prep["o"]["run_log"], record)
+        record_attempt(self, prep, exc)
 
     @staticmethod
     def _effective_agent_mode(opts: dict, ov: dict):
@@ -643,7 +616,7 @@ class EngineMixin:
         or auto-snapshot: the seam's own law says all validation comes
         BEFORE any outside world is touched.
         """
-        unknown = set(ov) - set(_RUN_KEYS)
+        unknown = set(ov) - set(_RUN_KEYS) - {_EFFECT_OV_KEY}
         if unknown:
             raise TypeError(f"unknown run option(s): {', '.join(sorted(unknown))}")
 
@@ -667,6 +640,7 @@ class EngineMixin:
         # lean_env validation rides the same seam (issue #61) — a bad
         # value refuses before any snapshot or spawn, like the rest
         self._validate_lean_env(opts.get("lean_env"))
+        validate_idempotent_effectful(opts.get("idempotent_effectful"))
         # the child_limits rails validate here too (issue #62): a
         # malformed policy refuses before any snapshot or spawn
         self._validate_child_limits(opts.get("child_limits"))
@@ -881,7 +855,7 @@ class EngineMixin:
         # measured wall is refused here for BOTH transports
         _capacity_gate(o.get("capacity_check"))
         return {
-            "label": label,
+            "label": label, "effect": payload_for(ov, label),
             "adapter": adapter,
             "backend": backend_name,
             "cmd": cmd,
@@ -1042,7 +1016,7 @@ class EngineMixin:
         # BOTH transports land here. Last act of the seam on purpose —
         # the costs_delta it records must see the ledger AFTER the
         # merge, a memory record and the append cannot interleave
-        self._run_log_ok(prep)
+        log_run_ok(self, prep)
         # the board's WRITE half (issue #68), on the same completion
         # seam: ONE row per COMPLETED eligible dialogue run — errored
         # and interrupted runs never reach here, so they claim nothing
@@ -1087,6 +1061,7 @@ class EngineMixin:
                     # the respawn on the shared escalating schedule;
                     # every other failure keeps today's instant respawn
                     _capacity_pause(exc, attempt)
+                    self._effect_replay_check(prep, exc)
                     continue
                 raise
 
@@ -1133,11 +1108,16 @@ class EngineMixin:
             # no run_log record: an interrupted run never completed
             _finish("✗", "red", "interrupted by user")
             raise
+        except _EffectAlreadyApplied as exc:
+            # issue #74: the work already landed — marker text IS the
+            # returned report (postchecks confirm the target after)
+            noop_completion(self, prep)
+            return str(exc)
         except RangerError as exc:
             # a refused/errored run is audit evidence too: one honest
             # error record naming the exception class, best-effort so a
             # broken log never masks the original failure (law 5)
-            self._run_log_error(prep, exc)
+            log_run_error(self, prep, exc)
             raise
         finally:
             # fires on EVERY exit path — success, error, interrupt — so the
@@ -1155,7 +1135,9 @@ class EngineMixin:
         failures only — plain RangerError never re-attempts, and
         infra-classified failures (issue #72 widens issue #60:
         capacity crashes, transport-reset signatures, timeouts)
-        sleep the same fixed escalating backoff before each respawn.
+        sleep the same fixed escalating backoff before each respawn
+        (with `idempotent_effectful` armed, the issue-#74 replay
+        hook decides after the pause, before each re-spawn).
         """
         retries = prep["retries"]
         attempt = 0
@@ -1183,6 +1165,7 @@ class EngineMixin:
                     # signatures, timeouts) pace the respawn with the
                     # same escalating schedule — one seam, one schedule
                     await _capacity_pause_async(exc, attempt)
+                    self._effect_replay_check(prep, exc)
                     continue
                 raise
 
@@ -1214,10 +1197,14 @@ class EngineMixin:
             _LOG.debug("run_async cancelled · label=%s duration=%.2fs",
                        label, time.time() - t0)
             raise
+        except _EffectAlreadyApplied as exc:
+            # issue #74: async twin of the sync no-op completion
+            noop_completion(self, prep)
+            return str(exc)
         except RangerError as exc:
             # the async twin of the sync seam's error record — one
             # honest best-effort record, then the exception travels on
-            self._run_log_error(prep, exc)
+            log_run_error(self, prep, exc)
             raise
         finally:
             _LOG.debug("run_async finish · label=%s model=%s duration=%.2fs",

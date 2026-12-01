@@ -55,7 +55,8 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `ranger/_engine.py` | `EngineMixin`: the transport engine — run-option resolution, prompt composition, the child-env contract (`_child_env`: issue-#60 session-identity strip, issue-#61 lean curated mode), per-child prlimit caps (issue-#62 `child_limits`), sync+async spawn/kill/complete pipelines with infra-failure classification (capacity/transport crash signatures, issue #72's `is_infra_failure` seam) + the shared escalating retry backoff, the costs ledger |
 | `ranger/_capacity.py` | Pre-spawn cgroup v2 capacity sensing (issue #63 `capacity_check`): parse `/proc/self/cgroup`, resolve the v2 mount from `/proc/mounts` (hybrid hosts mount v2 at `.../unified`), read `memory.current`/`memory.max` and `pids.current`/`pids.max` at the own node via one file-read seam, and raise the honest pre-spawn `RangerCapacityError` with the MEASURED numbers — v1 hosts, hidden files and "no limit" are documented no-ops |
 | `ranger/_board.py` | Opt-in shared board (issue #68): a plain, visible `Board` whose rows post at the run-completion seam (one `{name, ts, label, text}` per COMPLETED ask/do/edit/write — errored/interrupted runs and pure labels never post) and read back into composed prompts of ATTACHED agents only, latest-first within `board_budget` chars, framed with the debate's NOT-verified header; `_PURE_LABELS` never read it, and no board means byte-identical compositions |
-| `ranger/_runlog.py` | Opt-in `run_log` audit trail (issue #18): one honest JSONL record per completed run (sync and async twins) and gate evaluation — UTC timestamp, label, backend+model, a prompt DIGEST only (chars + SHA-256 prefix, never the text), `last_gate` when present, error class on failures, per-run `costs_delta`; append-only with fsync, never read back |
+| `ranger/_runlog.py` | Opt-in `run_log` audit trail (issue #18): one honest JSONL record per completed run (sync and async twins) and gate evaluation — UTC timestamp, label, backend+model, a prompt DIGEST only (chars + SHA-256 prefix, never the text), `last_gate` when present, error class on failures, per-run `costs_delta`; append-only with fsync, never read back except by the issue-#74 replay guard (its own evidence records). ALSO the record seam (`run_record`/`log_run_ok`/`log_run_error`) plus the #74 digest helpers (`target_digest`, effectful records' envelope/before/after fields) — record machinery lives with its writer |
+| `ranger/_effect.py` | Issue #74's idempotent-effectful replay machinery (the `_board.py` module pattern): the effect identity the write/edit spec seams register (frozen-prompt + target envelope, honest `None` baseline), the arming gate (policy `idempotent_effectful` + run_log + a non-dry effect payload), the already-applied signal (`_EffectAlreadyApplied`) and its `[ranger already-applied]` report, the per-call bool validator, and the mechanical replay verdict — work landed → honest no-op, target changed mid-retry → loud double-apply refusal, no evidence → today's behavior. The STORE is the run_log: no sidecar file, without a run_log the guard is honestly inert; `do()` has no single target and is documented-unprotected |
 | `tests/test_ranger.py` | Contract tests: argv shapes, prompt contracts, error paths, backend flag maps |
 | `tests/test_logic.py` | Correctness layer: truth tables — verdict grammar, model precedence, recall budget arithmetic, interaction flow outcomes |
 | `tests/test_docs.py` | Doc-drift gates — CI fails if code grows without docs or examples |
@@ -125,6 +126,7 @@ ranger/
 │   ├── _capacity.py            issue #63: pre-spawn cgroup v2 sensing → RangerCapacityError
 │   ├── _board.py               issue #68: opt-in shared board — cross-agent read-back
 │   ├── _runlog.py              opt-in run_log audit trail: one JSONL record per completed run
+│   ├── _effect.py              issue #74: idempotent_effectful replay guard — mechanical retry verdicts
 │   ├── _commands.py            23 command wrappers, async twins, par_map, with_config
 │   ├── _loops.py               until/attempt/resolve/fix (+ _async twins) on one bounded skeleton
 │   ├── _multi.py               review/challenge/second_opinion/refine_with/verify_claims
@@ -143,7 +145,7 @@ ranger/
 
 ## Quality posture
 
-- 740 tests <!-- tests:740 -->, well under the enforced 60-second suite
+- 757 tests <!-- tests:757 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

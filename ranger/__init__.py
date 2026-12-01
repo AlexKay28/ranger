@@ -337,6 +337,32 @@ class Ranger(SafetyMixin, SnapshotMixin, LoopsMixin, MultiMixin,
     #: None when no board is set (a name without a board refuses).
     board_name = None
 
+    #: per-run default for the opt-in idempotent replay guard for
+    #: effectful commands (issue #74): False (default) = off,
+    #: byte-identical retries today. True requires a `run_log` policy
+    #: (or per-call run_log=...) to do anything — the run_log IS the
+    #: store, and without it the guard is HONESTLY INERT (documented,
+    #: no sidecar file): a retried write/edit/transform keeps today's
+    #: at-least-once behavior. Armed and with a run_log active, each
+    #: retried `edit`/`write` run (transform() fans out onto per-file
+    #: edit()s) appends one "retry" attempt record carrying
+    #: envelope/before/after content digests, and the replay hook —
+    #: one seam, shared by the sync and async ladders — decides
+    #: BEFORE the re-spawn: work already landed → the re-spawn is
+    #: skipped with an honest "[ranger already-applied]" result;
+    #: target externally changed mid-retry → a LOUD RangerError
+    #: refusing the double-apply, never a silent re-edit; no evidence
+    #: → today's behavior. `do()` names no single target: retried
+    #: do()s are documented-unprotected (records carry honest
+    #: absence markers). Validated at the shared options seam (a
+    #: non-bool refuses early, before any snapshot or spawn). Set per
+    #: call (`agent.edit(f, instr, idempotent_effectful=True)`), keep
+    #: a policy with `with_config(idempotent_effectful=True)`, or
+    #: assign the attribute — no ctor keyword exists (the ctor sits
+    #: at its 22-parameter budget, the same trade the other policy
+    #: knobs made). See "Idempotent effectful retries" in docs/API.md.
+    idempotent_effectful = False
+
     #: per-run default for the board read-back block's char budget
     #: (issue #68): latest-first rows within this many characters,
     #: oldest dropped whole — the same bounded-recall philosophy as

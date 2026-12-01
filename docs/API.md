@@ -105,6 +105,7 @@ ranger.Ranger(
 | `lean_env` | `False` (per-call / `with_config`, no ctor param) | opt-in LEAN child environment (issue #61): `True` builds the harness child's env from a FROZEN curated allowlist instead of inheriting `os.environ` — the wholesale fix for the inherited-config fleet multiplier (one inherited `OPENCODE_*`/MCP/plugin var boots ~10 processes per child). Composition and rationale in [Child process environment](#child-process-environment). **Current default inherits everything; the flip of this default is deferred past 0.11.0** (operator decision, issue #61). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`); keep a policy with `with_config(lean_env=True)` or assign the attribute |
 | `child_limits` | `None` (per-call / `with_config`, no ctor param) | opt-in per-child resource rails (issue #62): a dict like `{"as_mb": 1024, "nproc": 64}` arms ONE harness child with its own rlimits via a `prlimit --as=... --cpu=... --nproc=... --nofile=...` argv wrapper, so a runaway dies at ITS limit instead of tripping the fleet's shared memcg. Keys (each kernel-honest): `as_mb` (RLIMIT_AS in MiB), `cpu_s` (RLIMIT_CPU in seconds — a spin becomes a loud SIGXCPU), `nproc` (RLIMIT_NPROC — Linux counts PER-USER), `nofile` (RLIMIT_NOFILE). Validated at the shared options seam (`ValueError` on non-dict/unknown key/non-positive-int, before any spawn). See [Per-child resource caps](#per-child-resource-caps). No ctor keyword (the 22-parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`); keep a policy with `with_config(child_limits=...)` or assign the attribute |
 | `capacity_check` | `None` (per-call / `with_config`, no ctor param) | opt-in pre-spawn capacity sensing (issue #63): a dict like `{"memory_pct": 90.0, "pids_pct": 90.0}` makes ranger read the process's OWN cgroup v2 usage/limit (`memory.current`/`memory.max`, `pids.current`/`pids.max` — the entry located via `/proc/self/cgroup`, the v2 mount resolved from `/proc/mounts`, with the standard `/sys/fs/cgroup` as fallback: hybrid hosts mount v2 at `.../unified`) at the shared prep seam — BEFORE any spawn, on BOTH transports — and REFUSE the run with `RangerCapacityError` when usage already exceeds the threshold percentage of max, instead of launching doomed children to learn the ceiling. Values are percentages in (0, 100]; validated at the shared options seam (`ValueError` before any snapshot or spawn). Honest negatives are documented no-ops that PROCEED, never a fabricated verdict and never a failed run: cgroup v1 hosts, hidden/unreadable cgroup or proc files, and `"max"` = no limit (nothing to refuse against). The refusal is a distinct pre-spawn failure — NOT `RangerHarnessError.capacity` — and is never retried. See [Pre-spawn capacity sensing](#pre-spawn-capacity-sensing). No ctor keyword (the parameter budget, like `skills_budget`/`evidence`/`env_deny`/`run_log`/`lean_env`/`child_limits`); keep a policy with `with_config(capacity_check=...)` or assign the attribute |
+| `idempotent_effectful` | `False` (per-call / `with_config`, no ctor param) | opt-in idempotent replay guard for effectful commands (issue #74): `True` (bool, validated at the shared options seam) turns run-`retries` respawns of `edit()`/`write()`/`transform()` (per-file edit()s) into mechanically VERIFIED replays — **but only with a `run_log` active**: the audit log IS the store, and without one the guard is honestly inert (no sidecar file, documented plainly — zero protection without a run_log, not a silent one). Armed + with a log, each retried effectful run records `envelope_digest` (frozen prompt + resolved target identity), `before_digest` and `after_digest` (16-hex SHA-256 content prefixes of the target; the record's own absence markers when there is no single readable target), and BEFORE each re-spawn the replay hook decides: work already landed (current target bytes == the failed attempt's recorded after, and it differs from the pre-run baseline) → the re-spawn is skipped and the call completes with an honest `"[ranger already-applied]"` report; target externally changed mid-retry (current differs from the recorded after) → a **loud `RangerError` refusing the double-apply**, never a silent re-edit; no record / unreadable target / `dry_run` → today's behavior, byte-identical. `do()` names no single target, so retried do()s (and loop `do` rounds) are documented-unprotected — their records carry the three digest fields as honest `null` absence markers, and protection is never faked. The #60 backoff schedule is untouched: backoff PACES the retry, this guard makes it SAFE. No ctor keyword (the parameter budget, like `skills_budget`/`evidence`/`env_deny`); keep a policy with `with_config(idempotent_effectful=True)` or assign the attribute. See [Idempotent effectful retries](#idempotent-effectful-retries) |
 | `board` | `None` (per-call / `with_config` / `Board.attach`, no ctor param) | opt-in shared board (issue #68): a `ranger.Board` the CALLER created and attached this agent to (usually `board.attach(agent, name=...)`, sugar for `with_config(board=..., board_name=...)`). Turns on BOTH seams: every COMPLETED `ask`/`do`/`edit`/`write` posts one `{name, ts, label, text}` row (loop rounds per completed round; async twins identical; errored/interrupted runs and pure fact labels NEVER post), and every dialogue composition prepends the latest rows as a NOT-verified read-back block. Validated at the shared options seam (`ValueError` on non-Board values, before any snapshot or spawn); off by default means byte-identical composed prompts. No ctor keyword (the parameter budget, like the other policy knobs); keep a policy with `with_config(board=...)` or assign the attribute. See [Shared board](#shared-board) |
 | `board_name` | `None` (set by `Board.attach()`; `with_config`) | this agent's name on its board — every row it posts is labeled with it, so readers see who said what. Must be a non-empty str whenever `board` is set (a nameless row is nobody's voice); a `board_name` without a `board` refuses at the seam as a typo |
 | `board_budget` | `4000` (per-call / `with_config`, no ctor param) | cap in characters of the board read-back block: latest-first rows within this many chars, oldest rows dropped WHOLE (never a partial row), fixed NOT-verified header on top. Validated at the shared options seam exactly like `skills_budget` (a positive int) |
@@ -334,7 +335,7 @@ that single call only — **except `cwd`**, which is agent identity and is
 constructor/`with_config`-only. Unknown keywords raise `TypeError`
 immediately — typos fail loudly, never silently — and bad option
 values (`effort`, `evidence`, `skills_budget`, `run_log`, `lean_env`,
-`child_limits`, `capacity_check`, rail specs, `dry_run`) are refused just as early: the mutating
+`child_limits`, `capacity_check`, `idempotent_effectful`, rail specs, `dry_run`) are refused just as early: the mutating
 commands and the loops
 (`do`/`write`/`edit`/`until`/`attempt`/`resolve`/`fix`) validate keys
 AND values before any git probe or auto-snapshot, so a doomed call
@@ -375,7 +376,8 @@ untouched). Accepts every constructor run-setting plus `cwd` (normalized to
 an absolute path; `cwd=None` restores the process-cwd default) and the
 per-call run options (`memory_budget`, `skills_budget`, `dry_run`,
 `evidence`, `env_deny`, `run_log`, `lean_env`, `child_limits`,
-`capacity_check`, `board`, `board_name`, `board_budget`)
+`capacity_check`, `board`, `board_name`, `board_budget`,
+`idempotent_effectful`)
 — everything in `_RUN_KEYS`. Unknown keys raise
 `TypeError`. The copy takes a
 **snapshot** of `context` and `last` — the two agents' histories diverge
@@ -806,11 +808,29 @@ so they record nothing (same honesty as the costs ledger).
   (`self._gate_last` — loops set it before every agent run of the
   next round); `gate` records carry `ok` instead.
 - `costs_delta` is `agent.costs`-shaped, after minus before, per run.
+- **Effectful labels carry the replay-guard evidence** (issue #74):
+  records for `do`/`edit`/`write` additionally carry `envelope_digest`
+  (16-hex prefix of the frozen prompt + resolved target identity),
+  `before_digest` and `after_digest` (content prefixes of the single
+  target, `after` digested at the same post-run moment the record
+  stamps label/backend/model). `null` is the honest absence marker —
+  no single readable target: every `do()` (free-form work names no
+  one file), or a target that is missing/unreadable at digest time.
+  Records for every other label keep the exact key set above. With
+  `idempotent_effectful` on, a retried effectful run also appends one
+  `"status": "retry"` attempt record per failed attempt, and a skipped
+  re-spawn completes as `"status": "ok"` marked `"already_applied":
+  true`.
 - Appendix semantics: open `"a"`, one write, flush + fsync —
   concurrent agents appending to one shared file stay line-atomic,
   and a crashed process cannot tear a record.
-- ranger never reads the log back (it is evidence for YOUR tools, not
-  runtime state — law 4) and applies no schema migration.
+- ranger never reads the log back for anything ambient (it is
+  evidence for YOUR tools, not runtime state — law 4): the ONE
+  policy-gated exception is the `idempotent_effectful` replay guard,
+  which reads its own (label, envelope)-matching records to decide a
+  retried effectful run — documented in
+  [Idempotent effectful retries](#idempotent-effectful-retries).
+  No schema migration either way.
 
 Refusals (law 5), all pinned by mocked tests:
 
@@ -842,6 +862,69 @@ for line in Path("audit/session.jsonl").read_text().splitlines():
 Relative paths resolve against the Python process's working
 directory, not the agent's `cwd` (the log is the CALLER'S artifact).
 `examples/monitoring/audit_trail.py` is a runnable walkthrough.
+
+## Idempotent effectful retries
+
+Fleet resilience (#60, #72) gave escalating backoff and infra
+classification, but a retried `edit()`/`write()`/`transform()` was
+still at-least-once: a timeout-classified failure hits exactly the
+runs most likely to have already done their work (the child wrote
+the file, the transport died before the verdict), and the re-spawn
+re-applied the side effect over work that had landed. Backoff makes
+retries less frequent, not safe. `idempotent_effectful` (issue #74,
+opt-in per call / `with_config`, default False) is the missing half.
+
+**There is no protection without a run_log.** The store IS the audit
+log — deliberately, per the issue: no sidecar file, no second state.
+Without a `run_log` policy (or per-call `run_log=`), the guard is
+honestly INERT and retried effectful runs keep today's behavior;
+with `run_log` OFF nothing changes anywhere.
+
+With the policy on AND a log active, one hook —
+`_effect_replay_check`, shared by the sync and async retry ladders,
+running after the backoff and BEFORE each re-spawn — decides each
+retry mechanically against the record of the just-failed attempt:
+
+- **Already applied** — the target's current bytes equal the failed
+  attempt's recorded `after_digest`, and that differs from the
+  pre-run baseline: the work landed before the transport died. The
+  re-spawn is skipped and the call completes with an honest
+  already-applied report: a normal-looking result marked
+  `"[ranger already-applied]"` (until()'s `already_green`
+  philosophy), plus one `"status": "ok"` record marked
+  `"already_applied": true`. `edit()`/`write()` postchecks then
+  confirm the target mechanically, exactly as for a real run.
+- **Double-apply refused** — same envelope, but the target CHANGED
+  between the failed attempt and the retry (externally reverted or
+  edited): a **loud `RangerError`**, never a silent re-edit onto
+  changed work. The refusal quotes both digests.
+- **Today's behavior** — no matching record (the log cannot be
+  written or read back), an absent/unreadable target, `dry_run`,
+  or nothing landed (recorded after == the pre-run baseline): the
+  ordinary respawn proceeds, byte-identical with the policy off.
+
+`do()` names no single target, so the guard cannot verify a retried
+do round — that is a documented limitation, not a gap to be papered
+over with a fake digest: retried do()s (including `until()`/`resolve()`
+execution rounds) keep today's at-least-once behavior. The same
+honesty bounds `transform()`: the glob names no single target, so
+protection is per matched file (each per-file `edit()` carries its
+own target identity), never per batch.
+
+| Command | Replay-verifiable | Why |
+|---|---|---|
+| `edit(file, instruction)` | ✅ | one resolved target, byte digests before/after |
+| `write(task, path)` | ✅ | one resolved target; `before` may be the honest absence marker (no file yet) |
+| `transform(pattern, …)` | ✅ per file | the fan-out runs one railed `edit()` per matched file |
+| `do(goal)` | ❌ documented | free-form work — no single target identity; records carry `null` absence markers |
+| loop `do` rounds (`until`/`resolve`/`fix`) | ❌ documented | same shape as `do()` |
+| all other labels | — | fact/dialogue commands never mutate; their records keep today's key set |
+
+The #60/#72 backoff schedule is untouched: backoff PACES retries,
+this guard makes them safe. `par_map` redeliveries ride the same
+seam — every twin spawns through the shared ladders, so an
+`edit_async`/`write_async` child's classified infra blip is replayed
+against the log exactly like a sync one.
 
 ## Shared board
 
