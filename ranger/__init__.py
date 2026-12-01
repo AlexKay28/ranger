@@ -60,7 +60,7 @@ __all__ = ["Ranger", "RangerError", "RangerTimeout", "RangerHarnessError",
            "RangerCapacityError", "is_infra_failure", "DEFAULT_MODEL",
            "register_backend", "backends", "debate", "Board",
            "verify_chain"]
-__version__ = "0.11.0"
+__version__ = "0.12.0"
 
 # One-time staleness warning guard: a process that resolves a run to the
 # baked DEFAULT_MODEL is told once (per process) that the id may be stale.
