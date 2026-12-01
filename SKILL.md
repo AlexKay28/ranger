@@ -82,7 +82,9 @@ an exit-code boolean and does not call a model.
   honestly partial. Line up `with_config(run_log=...)` with
   `costs_reset()` at session start and you have the full picture —
   durable WHAT-ran evidence plus scoped spend — without touching the
-  loop code.
+  loop code. The log is tamper-evident (issue #75): each row's `prev`
+  digest chains it to its predecessor, and `ranger.verify_chain
+  (path)` reports the first broken link for YOUR audit tools.
 - `token_budget=N` on `until()`/`resolve()` bounds a loop by SPEND as
   well: the ledger is charged before every round (metric frozen at loop
   entry — real tokens when the backend reports them, else chars/4). The

@@ -42,7 +42,9 @@ CTOR_PARAMS = [
     p for p in inspect.signature(Ranger.__init__).parameters if p != "self"
 ]
 MODULE_PUBLIC = ["Ranger", "RangerError", "DEFAULT_MODEL", "register_backend",
-                 "backends", "debate", "__version__"]
+                 "backends", "debate", "__version__",
+                 # issue #75: the caller's tamper-evidence check
+                 "verify_chain"]
 
 
 def test_api_documents_every_public_method():

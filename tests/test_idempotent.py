@@ -349,8 +349,9 @@ class TestRecordContents:
         with mock.patch(SYNC_SPAWN, return_value=FakePopen("ok")):
             agent.ask("hi")
         r = records(log)[0]
+        # issue #75: the ONE key delta is `prev` (the hash-chain link)
         assert set(r) == {"ts", "label", "backend", "model", "prompt_chars",
-                          "prompt_sha", "status", "costs_delta"}
+                          "prompt_sha", "status", "costs_delta", "prev"}
         assert r["label"] == "ask"
 
     def test_write_before_digest_absent_for_new_file(self, tmp_path):
