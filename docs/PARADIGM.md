@@ -59,7 +59,11 @@ Python control flow**. No DSL, no graph JSON, no hidden runtime.
 5. **Failure is an exception, not a message.**
    `RangerError` is raised for the surrounding program to handle — missing
    CLI, timeout, unparseable verdict, unwritten file. Errors never travel
-   as prose inside answers.
+   as prose inside answers. (Later capabilities instantiate this without
+   softening it: `RangerCapacityError` refuses a doomed spawn with the
+   measured numbers, and `ranger.is_infra_failure()` keeps the infra-vs-substantive
+   branch machine-checkable — classification is Python-side, never the
+   model's opinion.)
 
 6. **Composability over orchestration.**
    Plain methods compose into any pipeline the caller can write. ranger
@@ -67,7 +71,10 @@ Python control flow**. No DSL, no graph JSON, no hidden runtime.
    runs on. Multi-agent interactions (review, challenge, debate,
    second_opinion, refine_with) are **compositions, never a runtime**:
    ready-made choreography over the same typed calls, with grammar
-   verdicts, honest budgets and history-free judges. The day a pattern
+   verdicts, honest budgets and history-free judges. The shared
+   `ranger.Board` is the same shape: a plain, visible object the caller
+   creates and attaches agents to — peer reports read back as
+   explicitly-labeled claims, never ambient truth. The day a pattern
    needs code instead of a library method, it is the caller's while-loop
    — nothing is hidden inside.
 
