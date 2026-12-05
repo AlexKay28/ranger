@@ -60,6 +60,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `tests/test_ranger.py` | Contract tests: argv shapes, prompt contracts, error paths, backend flag maps |
 | `tests/test_logic.py` | Correctness layer: truth tables — verdict grammar, model precedence, recall budget arithmetic, interaction flow outcomes |
 | `tests/test_docs.py` | Doc-drift gates — CI fails if code grows without docs or examples |
+| `tests/test_ontology_doc.py` | ONTOLOGY.md registry gates — every "where it lives" symbol resolves and every pin exists (issue #88) |
 | `docs/API.md` | Full reference: every setting, method, error, backend, and the timeout/cancellation contract |
 | `docs/PARADIGM.md` | The backbone: agent-is-a-function, seven design laws |
 | `docs/commands.md` | Command catalog by maturity tier (shipped / next / needs-bigger-machinery) |
@@ -139,7 +140,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      21 files, 798 tests — fully mocked, ~3.5 s
+├── tests/                      22 files, 814 tests — fully mocked, ~3.5 s
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -147,7 +148,7 @@ ranger/
 
 ## Quality posture
 
-- 810 tests <!-- tests:810 -->, well under the enforced 60-second suite
+- 814 tests <!-- tests:814 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before

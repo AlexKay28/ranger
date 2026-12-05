@@ -303,6 +303,26 @@ two false-greens caught). Follow them when a ranger loop does real work.
   internals, and rot — pass the id per run (argv/env). (Tested by this
   very repo's hygiene gate.)
 
+## Work in a project ontology
+
+When the target project ships a semantic layer — a term registry, an
+ontology, a domain vocabulary — treat it as the resolution source for
+your task's words, the same way you treat the repo's own tests as the
+resolution source for "done":
+
+| Need | Use | Do not substitute |
+|---|---|---|
+| Words the goal will use (entity, state, operation names) | Resolve each against the project's registry BEFORE composing goals; use the registry's exact terms in prompts | Improvised synonyms per round |
+| The project's competency questions ("which entities relate to X?") | Compile each into a `gate_cmd` that mechanically answers it | Asking the agent whether it "feels answered" |
+| The registry file itself | Attach it with the `skills=` option (per-call or `with_config`) so the harness sees the vocabulary verbatim | Pasting the registry into every prompt by hand |
+| Deciding whether the registry earns its tokens | `quote()` before paying — price the runs with and without the registry attached; `agent.costs` after — did accuracy per token actually improve? | Paying for the registry on every run unmeasured |
+
+This is workflow guidance, not a ranger feature: the registry is a
+file you attach, the gates are your own shell commands, the lift
+numbers come from the existing costs ledger. For the method itself see
+the ontology skill: <https://www.ahood.dev/alexkay/ontology-skill>
+(ref `alexkay/ontology-skill@1.0.0`).
+
 ## Execution-bug feedback for maintainers
 
 If a user asks you to use ranger and you encounter a reproducible library or
