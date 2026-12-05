@@ -80,6 +80,14 @@ MAX_INFRA_ATTEMPTS = 6
 INFRA_RETRYABLE_CLASS = "infra"
 SUBSTANTIVE_REJECT_CLASS = "substantive"
 
+# exit codes from the issue-#72 field evidence: -6 = SIGABRT (the
+# Bun/JSC allocation abort), 1 = the CLI's generic fatal exit
+EXIT_SIGABRT = -6
+EXIT_FATAL = 1
+
+# how much of a flattened failure message one demo line shows
+MAX_SNIPPET_CHARS = 70
+
 # the demo scales the real-second schedule down so this script runs
 # in seconds. Production: DEMO_WAIT_SCALE = 1.0 (the schedule is
 # the point — the waits are what make the wave survive pressure).
@@ -89,6 +97,15 @@ DEMO_WAIT_SCALE = 0.01
 DELIVERED = "delivered"
 INFRA_RETRYABLE = "infra_retryable"
 SUBSTANTIVE_REJECT = "substantive_reject"
+
+# run_goal's terminal outcomes: DELIVERED (the reviewer approved) or
+# one of the two honest stops — run_wave buckets the stops like a
+# fleet report would
+INFRA_ABORTED = "infra_abort"
+SUBSTANTIVE_STOPPED = "substantive_skip"
+
+# the loop's only non-terminal verdict: try this goal again
+RETRY = "retry"
 
 
 def make_harness_error(stderr: str, returncode: int,
@@ -111,21 +128,21 @@ def make_harness_error(stderr: str, returncode: int,
 def sigabrt_crash():
     """Class 1: a Bun/JSC allocation abort under a memcg limit."""
     return make_harness_error(
-        "bun build aborted\nBun v1.4.4", -6, capacity=True)
+        "bun build aborted\nBun v1.4.4", EXIT_SIGABRT, capacity=True)
 
 
 def eagain_thread_crash():
     """Class 2: thread/resource exhaustion starting the HTTP client."""
     return make_harness_error(
         "error: Failed to start HTTP Client thread: EAGAIN",
-        1, capacity=True)
+        EXIT_FATAL, capacity=True)
 
 
 def econnreset_crash():
     """Class 3: the model provider reset the socket mid-stream."""
     return make_harness_error(
         "Error: Transport: ECONNRESET: The socket connection was "
-        "closed unexpectedly", 1, transport=True)
+        "closed unexpectedly", EXIT_FATAL, transport=True)
 
 
 def parse_review(raw: str) -> str:
@@ -189,66 +206,104 @@ def classify(exc: BaseException) -> str:
     if isinstance(exc, RangerError):
         return (INFRA_RETRYABLE if ranger.is_infra_failure(exc)
                 else SUBSTANTIVE_REJECT)
-    # non-Ranger exceptions are the CALLER's own bugs: abort honest,
-    # never launder them as infra retries
+    # unreachable from run_goal — its except is deliberately narrowed
+    # to (RangerError, VerifyFailed), so the caller's own bugs crash
+    # LOUD instead of being laundered as retriable/substantive; the
+    # defensive default keeps classify total for direct callers
     return SUBSTANTIVE_REJECT
 
 
-def run_wave(harness: FakeWaveHarness, goals: list) -> dict:
-    """One goal at a time: build -> review, tri-state, honest stops.
+def _report_failure(kind: str, exc: BaseException) -> None:
+    """One failure line: classification, class name, flattened snippet."""
+    snippet = ' '.join(str(exc).split())[:MAX_SNIPPET_CHARS]
+    print(f"    {kind}: {type(exc).__name__}: {snippet}")
 
-    Per attempt: classify the failure ONE way (infra vs substantive),
-    then either pace an infra retry on the escalating schedule, spend
-    the substantive-reject budget, or deliver. A goal stops in exactly
-    two terminal ways, each printing ONE machine-readable marker line:
-    class "infra" (pressure outlasted the pace) or "substantive" (the
-    content itself was judged and rejected twice in a row)."""
+
+def _sleep_backoff(infra_attempts: int) -> None:
+    """Per-attempt escalating wait, mirroring the documented library
+    schedule (INFRA_BACKOFF_S) scaled for the offline demo."""
+    pause = INFRA_BACKOFF_S[
+        min(infra_attempts - 1, len(INFRA_BACKOFF_S) - 1)]
+    time.sleep(pause * DEMO_WAIT_SCALE)
+
+
+def _on_failure(goal: str, exc: BaseException, state: dict) -> str:
+    """Classify ONE failed attempt; pace infra, spend substantive budget.
+
+    Returns RETRY when the goal gets another attempt, or its terminal
+    abort label with the machine-readable marker already printed."""
+    kind = classify(exc)
+    _report_failure(kind, exc)
+    if kind == INFRA_RETRYABLE:
+        state["infra"] += 1
+        if state["infra"] > MAX_INFRA_ATTEMPTS:
+            abort_marker(INFRA_RETRYABLE_CLASS, goal)
+            return INFRA_ABORTED
+        # infra attempts never consume the substantive-reject budget
+        _sleep_backoff(state["infra"])
+        return RETRY
+    # SUBSTANTIVE: only a judged verdict spends budget — the
+    # issue-#72 safety rule (infra never enters it)
+    state["rejects"] += 1
+    if state["rejects"] >= SUBSTANTIVE_REJECTS_TO_SKIP:
+        abort_marker(SUBSTANTIVE_REJECT_CLASS, goal)
+        return SUBSTANTIVE_STOPPED
+    return RETRY
+
+
+def _on_verdict(goal: str, deliverable: str, verdict: str,
+                state: dict) -> str:
+    """A clean review verdict: APPROVE delivers, REJECT spends budget.
+
+    The reviewer judged the content — a clean substantive reject —
+    so only here (never on infra) may the skip budget be spent."""
+    if verdict != "REJECT":
+        print(f"    {DELIVERED}: {deliverable}")
+        return DELIVERED
+    print(f"    {SUBSTANTIVE_REJECT}: reviewer REJECT")
+    state["rejects"] += 1
+    if state["rejects"] >= SUBSTANTIVE_REJECTS_TO_SKIP:
+        abort_marker(SUBSTANTIVE_REJECT_CLASS, goal)
+        return SUBSTANTIVE_STOPPED
+    return RETRY
+
+
+def run_goal(harness: FakeWaveHarness, goal: str) -> str:
+    """One goal: build -> review to a terminal tri-state outcome.
+
+    Every raised attempt is classified ONE way per attempt — via
+    `ranger.is_infra_failure()` for library errors, `VerifyFailed`
+    for caller-side review/verify breakage — and anything else is a
+    CALLER BUG that propagates and crashes loud, never laundered as a
+    retry. Returns DELIVERED, INFRA_ABORTED or SUBSTANTIVE_STOPPED."""
+    state = {"rejects": 0, "infra": 0}
+    print(f"  goal: {goal}")
+    while True:
+        try:
+            deliverable = harness.build(goal)
+            verdict = parse_review(harness.review(deliverable))
+        except (RangerError, VerifyFailed) as exc:
+            outcome = _on_failure(goal, exc, state)
+        else:
+            outcome = _on_verdict(goal, deliverable, verdict, state)
+        if outcome is not RETRY:
+            return outcome
+
+
+def run_wave(harness: FakeWaveHarness, goals: list) -> dict:
+    """Every goal to its terminal outcome, then the fleet report.
+
+    A goal stops in exactly two terminal ways, each printing ONE
+    machine-readable marker line: class "infra" (pressure outlasted
+    the pace) or "substantive" (the content itself was judged and
+    rejected twice in a row)."""
     delivered, stopped = [], []
     for goal in goals:
-        rejects_in_a_row = 0
-        infra_attempts = 0
-        print(f"  goal: {goal}")
-        while True:
-            try:
-                deliverable = harness.build(goal)
-                verdict = parse_review(harness.review(deliverable))
-            except Exception as exc:                    # noqa: BLE001
-                kind = classify(exc)
-                print(f"    {kind}: {type(exc).__name__}: "
-                      f"{' '.join(str(exc).split())[:70]}")
-                if kind == INFRA_RETRYABLE:
-                    infra_attempts += 1
-                    if infra_attempts > MAX_INFRA_ATTEMPTS:
-                        abort_marker(INFRA_RETRYABLE_CLASS, goal)
-                        stopped.append(goal)
-                        break
-                    # per-attempt escalating wait, mirroring the
-                    # documented library schedule (INFRA_BACKOFF_S)
-                    pause = INFRA_BACKOFF_S[
-                        min(infra_attempts - 1, len(INFRA_BACKOFF_S) - 1)]
-                    time.sleep(pause * DEMO_WAIT_SCALE)
-                    continue
-                # SUBSTANTIVE: only a judged verdict spends budget —
-                # the issue-#72 safety rule (infra never enters it)
-                rejects_in_a_row += 1
-                if rejects_in_a_row >= SUBSTANTIVE_REJECTS_TO_SKIP:
-                    abort_marker(SUBSTANTIVE_REJECT_CLASS, goal)
-                    stopped.append(goal)
-                    break
-                continue
-            if verdict == "REJECT":
-                # the reviewer judged the content: a clean substantive
-                # reject — spends the skip budget, never retried
-                print(f"    {SUBSTANTIVE_REJECT}: reviewer REJECT")
-                rejects_in_a_row += 1
-                if rejects_in_a_row >= SUBSTANTIVE_REJECTS_TO_SKIP:
-                    abort_marker(SUBSTANTIVE_REJECT_CLASS, goal)
-                    stopped.append(goal)
-                    break
-                continue
-            print(f"    {DELIVERED}: {deliverable}")
+        outcome = run_goal(harness, goal)
+        if outcome == DELIVERED:
             delivered.append(goal)
-            break
+        else:
+            stopped.append(goal)
     return {"delivered": delivered, "stopped": stopped}
 
 
@@ -285,7 +340,6 @@ def main() -> None:
             '{"verdict" broken json tail',                  # goal 2: infra
             '{"verdict": "REJECT", "why": "claims unbacked"}',
             '{"verdict": "REJECT", "why": "still unbacked"}',
-            '{"verdict": "APPROVE"}', *(["x"] * 99),         # goal 3
         ],
     )
     print("issue-#72 resiliency recipe: a small wave, infra storms included")

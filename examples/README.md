@@ -3,8 +3,9 @@
 Runnable applications over `ranger`, organized by the job you want to do.
 Install the package first (`pip install rangers`, or `pip install -e .[dev]`
 from a clone). Every script is main-guarded, so importing it has no side
-effects. All folders except `dummy/` need an authenticated harness CLI
-(opencode, codex, pi, claude or openhands) and make real agent calls.
+effects. Except for the scripts marked **0** calls below, all folders need
+an authenticated harness CLI (opencode, codex, pi, claude or openhands)
+and make real agent calls.
 
 | Folder | Example | Use case | Calls |
 |---|---|---|---:|
@@ -24,15 +25,16 @@ effects. All folders except `dummy/` need an authenticated harness CLI
 | | `par_map_loops.py` | Fan out independent bounded loops (until/resolve) via par_map's loop vocabulary | sum of loops |
 | | `fleet_sizing.py` | Size a cgroup-limited fleet BEFORE launching it: safe concurrency ≈ memcg limit ÷ per-runner RSS (0 agent calls) | **0** |
 | | `infra_resilience.py` | Issue-#72 recipe: classify failures via `ranger.is_infra_failure()` (infra vs substantive), pace infra retries on the documented schedule, skip only on 2 consecutive judged rejects, abort with a one-line machine-readable JSON marker (fake harness, 0 agent calls) | **0** |
+| | `ontology_gate.py` | Work-in-a-project-ontology recipe: resolve goal terms against a registry, compile a competency question into a mechanical shell answer, `quote()` the registry before paying (tempdir project, 0 agent calls) | **0** |
 | [`monitoring/`](monitoring/) | `project_health.py` | Read-only test status, actionable risks, telemetry | 1 + gate |
 | | `controls.py` | Gates, checks, bounded loops, stats, modes, skills, context | ~6 |
 | | `cost_control.py` | `quote()` a run before paying, trim recall, read `agent.costs` | 2 + quote (free) |
-| | `audit_trail.py` | Opt-in `run_log` JSONL audit: one honest record per completed run and gate | loop + gate |
+| | `audit_trail.py` | Opt-in `run_log` JSONL audit: one honest record per completed run, gate and loop; verifies its own hash chain with `ranger.verify_chain` at exit | loop + gate |
 | [`agent-reasoning/`](agent-reasoning/) | `research_and_plan.py` | Evidence-gathering agent scripts an AI writes for one task: research (search), plan(), red-teamed by second_opinion+challenge | ~5 |
 | | `verify_claims.py` | Deep-research pass thin-wrapping agent.verify_claims(): verdict table, honest exit code | 1 + k checks |
 | | `micro_task.py` | Micro-task resolver with the honest protocol: pre-flight, compound gate, tri-state report; `--attempt` switches until() to single-shot attempt() | 1-7 (attempt mode: 1-3) |
 | [`multiagent/`](multiagent/) | `multi_agent.py` | Second opinion, review, refinement, challenge, debate | ~10 |
-| | `board.py` | Opt-in shared board: attach two agents, each completed run posts a named row, later runs read it back as NOT-verified claims | 2 |
+| | `board.py` | Opt-in shared board: attach two agents, each completed run posts a named row, later runs read it back as NOT-verified claims | 2 + quote (free) |
 | [`backends/`](backends/) | `backends.py` | Same API over opencode/codex; backend registration | 1 |
 | | `parallel_search.py` | Independent read-only lookups overlap via `par_map` | 3 |
 | [`dummy/`](dummy/) | `mechanical_gates.py` | Deterministic `gate()` demo in a temporary project | **0** |
@@ -63,6 +65,11 @@ python examples/code-work/fleet_sizing.py 1024 120
 # one-line JSON marker (0 agent calls — fake harness)
 python examples/code-work/infra_resilience.py
 
+# work in a project ontology: resolve the goal's words against the
+# registry, answer a competency question mechanically, quote the
+# registry before paying (0 agent calls)
+python examples/code-work/ontology_gate.py
+
 # independent read-only lookups overlapping via par_map
 python examples/backends/parallel_search.py "where is usage documented"
 
@@ -82,7 +89,8 @@ python examples/agent-reasoning/verify_claims.py /path/to/project "the config pa
 # price a run before paying for it; the quote itself costs zero tokens
 python examples/monitoring/cost_control.py /path/to/project
 
-# durable evidence of WHAT ran: the opt-in JSONL run audit trail
+# durable evidence of WHAT ran: the opt-in JSONL run audit trail —
+# and its hash chain, verified with ranger.verify_chain at exit
 python examples/monitoring/audit_trail.py /path/to/project
 ```
 

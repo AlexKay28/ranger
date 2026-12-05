@@ -109,25 +109,34 @@ class TestOutcomeRow:
         agent = Ranger(cwd=str(tmp_path)) \
             .with_config(run_log=str(log))
         res = _run_until_green_on_two(agent, log)
-        assert res["achieved"] is True and res["iterations"] == 2
+        assert (res["achieved"], res["iterations"]) == (True, 2)
         rows = loop_rows(log)
         assert len(rows) == 1                     # exactly one per loop
         row = rows[0]
-        assert row["kind"] == "until"
-        assert row["ok"] is True                  # predicate + verdict …
+        # predicate + verdict (kind, ok, status) sit on the SAME row
+        assert (row["kind"], row["ok"], row["status"]) == ("until", True, "ok")
         assert row["iterations"] == 2
-        assert row["predicate"] == "python -m pytest -q"   # … together
-        assert row["predicate_digest"] == sha16("python -m pytest -q")
-        assert row["status"] == "ok"             # a green IS completed
-        assert row["backend"] is None and row["model"] is None
+        assert (row["predicate"], row["predicate_digest"]) == \
+            ("python -m pytest -q", sha16("python -m pytest -q"))
+        # model-free like the gate row; never fabricated costs (the
+        # loop spans runs that carry their own)
+        assert (row["backend"], row["model"]) == (None, None)
         assert "costs_delta" not in row          # never fabricated (see
         # loop_outcome_record: the loop spans runs that carry their own)
         assert "budget_exhausted" not in row
-        # the outcome row is the loop's LAST evidence — it lands after
-        # the proving gate row, on the same chain
-        assert records(log)[-1] is not None
-        assert records(log)[-1]["label"] == "loop"
-        assert [r["label"] for r in records(log)] == \
+
+    def test_outcome_row_is_the_loop_s_last_evidence_on_the_chain(self,
+                                                                   tmp_path):
+        """The loop's outcome row lands AFTER the proving gate row —
+        end of the chain, same as any audit tool reads it."""
+        log = tmp_path / "s.jsonl"
+        agent = Ranger(cwd=str(tmp_path)) \
+            .with_config(run_log=str(log))
+        _run_until_green_on_two(agent, log)
+        all_rows = records(log)
+        assert all_rows[-1] is not None
+        assert all_rows[-1]["label"] == "loop"
+        assert [r["label"] for r in all_rows] == \
             ["gate", "ask", "do", "gate", "ask", "do", "gate", "loop"]
 
     def test_exhausted_red_carries_predicate_too(self, tmp_path):

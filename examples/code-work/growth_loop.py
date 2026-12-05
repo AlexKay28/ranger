@@ -23,7 +23,6 @@ bounded retries per goal, no destructive git commands, honest outcomes
 (pass/block/fail) recorded even when they are failures.
 """
 
-import os
 import subprocess
 import sys
 import time
@@ -34,6 +33,10 @@ import ranger
 DEFAULT_MODEL = "openrouter/anthropic/claude-sonnet-4.5"
 DEFAULT_CYCLES = 3
 MAX_ATTEMPTS_PER_GOAL = 2
+ACCEPTANCE_TIMEOUT_S = 600   # the checks command's own hard deadline
+EVIDENCE_CLIP_CHARS = 2000   # how much gate output a failure reminder keeps
+LOG_EVIDENCE_CHARS = 1000    # how much gate output the log keeps
+AGENT_TIMEOUT_S = 900         # per agent run in the cycle
 
 PERSONAS = [
     "a newcomer evaluating this repo for adoption (trust signals, docs)",
@@ -64,17 +67,19 @@ def run_acceptance_checks(target: Path, checks_cmd: str) -> tuple[bool, str]:
     try:
         proc = subprocess.run(
             checks_cmd, shell=True, cwd=target,
-            capture_output=True, text=True, timeout=600,
+            capture_output=True, text=True, timeout=ACCEPTANCE_TIMEOUT_S,
         )
-        return proc.returncode == 0, (proc.stdout + proc.stderr).strip()[-2000:]
+        return proc.returncode == 0, (proc.stdout + proc.stderr).strip()[-EVIDENCE_CLIP_CHARS:]
     except subprocess.TimeoutExpired:
         return False, "acceptance checks timed out"
 
 
-def one_cycle(agent: ranger.Ranger, target: Path, n: int) -> str:
-    memory = (target / LOG_NAME).read_text()
+def _select_goal(agent: ranger.Ranger, memory: str, n: int) -> "tuple[str, str | None]":
+    """Survey + personas -> select exactly ONE goal; freeze its contract.
 
-    # 1. survey + 2. persona wishes, deduped against the log's past work
+    Returns (selection, checks_cmd). checks_cmd is None when the
+    selection carried no usable CHECKS_CMD line — the gate must fail
+    closed, never pass a goal unchecked."""
     findings = agent.search("bugs, TODOs, missing docs, untested paths, rough edges")
     wishes = agent.ask(
         f"Project findings:\n{findings}\n\n"
@@ -84,8 +89,6 @@ def one_cycle(agent: ranger.Ranger, target: Path, n: int) -> str:
         "As each persona, name ONE concrete improvement wish about the "
         "user-facing surface only. Then list all five as `WISH #n: ...` lines."
     )
-
-    # 3. select ONE goal + 4. freeze the contract
     selection = agent.ask(
         f"Improvement wishes:\n{wishes}\n\nGrowth log (avoid repeats, penalize "
         f"previously failed goals):\n{memory}\n\n"
@@ -104,15 +107,25 @@ def one_cycle(agent: ranger.Ranger, target: Path, n: int) -> str:
     # aborts the cycle — the gate must never pass a goal unchecked
     usable = (len(checks_lines) == 1 and checks_lines[0]
               and checks_lines[0] != "true")
-    if not usable:
+    return selection, checks_lines[0] if usable else None
+
+
+def one_cycle(agent: ranger.Ranger, target: Path, n: int) -> str:
+    """Run growth cycle n once and return its honest outcome label.
+
+    Survey and wishes -> pick exactly ONE goal by value/cost -> freeze
+    the acceptance contract -> bounded implement/verify attempts ->
+    append the outcome (pass or failure) to the loop's memory log."""
+    memory = (target / LOG_NAME).read_text()
+    selection, checks_cmd = _select_goal(agent, memory, n)
+    if checks_cmd is None:
         print(f"[cycle {n}] no usable CHECKS_CMD in selection — "
               "cycle aborted (gate fails closed)")
         return
-    checks_cmd = checks_lines[0]
+    goal_line = next((ln for ln in selection.splitlines() if ln.startswith("GOAL:")), "GOAL: ?")
 
     # 5. bounded implement -> verify attempts (frozen contract, mechanical gate)
     outcome, evidence, attempt = "fail_budget", "", 0
-    goal_line = next((ln for ln in selection.splitlines() if ln.startswith("GOAL:")), "GOAL: ?")
     for attempt in range(1, MAX_ATTEMPTS_PER_GOAL + 1):
         agent.do(f"{goal_line}\nDo the work now. Respect the non-goals.")
         passed, evidence = run_acceptance_checks(target, checks_cmd)
@@ -129,12 +142,11 @@ def one_cycle(agent: ranger.Ranger, target: Path, n: int) -> str:
 
     # 6. append the honest record — failures included — as the loop's memory
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    _append_log(
-        target,
-        f"\n## cycle {n} ({stamp})\n\n{selection}\n"
-        f"- attempts: {attempt}, outcome: **{outcome}**\n"
-        f"- checks: `{checks_cmd}`\n```\n{evidence[:1000]}\n```\n",
-    )
+    head = f"\n## cycle {n} ({stamp})\n\n{selection}\n"
+    tally = f"- attempts: {attempt}, outcome: **{outcome}**\n"
+    bar = f"- checks: `{checks_cmd}`\n"
+    proof = f"```\n{evidence[:LOG_EVIDENCE_CHARS]}\n```\n"
+    _append_log(target, head + tally + bar + proof)
     return outcome
 
 
@@ -142,7 +154,7 @@ def main() -> None:
     target = Path(sys.argv[1] if len(sys.argv) > 1 else ".").resolve()
     cycles = int(sys.argv[2]) if len(sys.argv) > 2 else DEFAULT_CYCLES
     _seed_log(target)
-    agent = ranger.Ranger(cwd=target, timeout=900)
+    agent = ranger.Ranger(cwd=target, timeout=AGENT_TIMEOUT_S)
     for n in range(1, cycles + 1):
         print(f"=== growth cycle {n}/{cycles} on {target} ===")
         outcome = one_cycle(agent, target, n)

@@ -8,12 +8,16 @@ from pathlib import Path
 
 import ranger
 
+# the demo's shape: exactly project + file + instruction
+EXPECTED_ARGC = 4
+RUN_TIMEOUT_S = 180      # per agent run
+
 
 def main() -> None:
-    if len(sys.argv) != 4:
+    if len(sys.argv) != EXPECTED_ARGC:
         raise SystemExit("usage: edit_one_file.py PROJECT FILE INSTRUCTION")
-    project, file, instruction = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-    agent = ranger.Ranger(cwd=project, timeout=180)
+    project, file, instruction = sys.argv[1:EXPECTED_ARGC]
+    agent = ranger.Ranger(cwd=Path(project), timeout=RUN_TIMEOUT_S)
     print(agent.edit(file, instruction))
 
 
