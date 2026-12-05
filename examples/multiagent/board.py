@@ -15,6 +15,11 @@ from pathlib import Path
 
 import ranger
 
+# how much of each answer/row the terminal demo shows — the full text
+# stays on the board object
+ANSWER_SNIPPET = 120
+ROW_SNIPPET = 90
+
 
 def main() -> None:
     target = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
@@ -25,16 +30,17 @@ def main() -> None:
 
     # scout speaks; its report lands on the board, named after it
     report = scout.ask("in one sentence: what is the state of this directory?")
-    print("[scout]", report.strip()[:120])
+    print("[scout]", report.strip()[:ANSWER_SNIPPET])
 
     # fixer reads the board back (NOT-verified claims, budgeted rows)
     reply = fixer.do("improve one small thing scout just reported on "
                      "the board, then report what you changed")
-    print("[fixer]", reply.strip()[:120])
+    print("[fixer]", reply.strip()[:ANSWER_SNIPPET])
 
     # the caller can inspect the shared record and add notes to it
     for row in board.rows():
-        print(f"[board] {row['name']} · {row['label']} · {row['text'][:90]}")
+        print(f"[board] {row['name']} · {row['label']} · "
+              f"{row['text'][:ROW_SNIPPET]}")
     board.post("caller-side note: verify with a gate next", name="ci")
     print("[board] rows now:", len(board.rows()),
           "· quote of the next read-back:",

@@ -154,9 +154,13 @@ def test_every_shipped_command_has_an_example_usage():
                     "review", "challenge", "second_opinion", "refine_with",
                     "debate",
                     # token-spend control + recoverable mutations (v0.7)
-                    "quote", "snapshot", "rollback"):
-        assert f".{command}(" in all_example_text or f"Ranger.{command}" in all_example_text, (
-            f"no example demonstrates .{command}()"
+                    "quote", "snapshot", "rollback",
+                    # issue #78-era public additions, enforceably taught:
+                    # the caller-side chain audit, the ONE machine-readable
+                    # infra predicate, and the shareable board object
+                    "verify_chain", "is_infra_failure", "Board"):
+        assert f".{command}(" in all_example_text or f"Ranger.{command}" in all_example_text or f"ranger.{command}(" in all_example_text, (
+            f"no example demonstrates {command}"
         )
 
 

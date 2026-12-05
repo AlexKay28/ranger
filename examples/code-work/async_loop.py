@@ -21,13 +21,19 @@ from pathlib import Path
 
 import ranger
 
+# the loop's declared bounds — the honesty contract the twins share
+EXPECTED_ARGC = 3       # program + project + test command
+RUN_TIMEOUT_S = 180      # per agent run
+LOOP_MAX_ITER = 2        # bounded rounds, never a sympathy iteration
+TOKEN_BUDGET = 30_000    # spend bound alongside the round bound
+
 
 async def main() -> None:
-    if len(sys.argv) < 3:
+    if len(sys.argv) < EXPECTED_ARGC:
         raise SystemExit("usage: async_loop.py /path/to/project 'test command'")
     target = Path(sys.argv[1]).resolve()
     command = sys.argv[2]
-    agent = ranger.Ranger(cwd=target, timeout=180)
+    agent = ranger.Ranger(cwd=target, timeout=RUN_TIMEOUT_S)
 
     # compose freely: this gate can run alongside any other awaited work
     if agent.gate(command):
@@ -40,8 +46,8 @@ async def main() -> None:
         "the smallest correct fix, and rerun only relevant tests before "
         "reporting: " + command,
         gate_cmd=command,          # blocking subprocess seam, same as until()
-        max_iter=2,
-        token_budget=30_000,
+        max_iter=LOOP_MAX_ITER,
+        token_budget=TOKEN_BUDGET,
         rollback_on_fail=True,     # a red budget restores the tree
     )
     print("passed:", result["achieved"], "attempts:", result["iterations"])

@@ -195,7 +195,11 @@ class TestLoopRoundsAndGates:
     gate evaluation gets its own record — with the loop's last_gate
     riding along on the agent runs that follow a gate."""
 
-    def test_until_round_and_gate_records(self, tmp_path):
+    def _one_round_green(self, tmp_path):
+        """Run a mocked one-round green until(); return its records.
+
+        Gate sequence: red pre-check, then green final check — the
+        classic two-gate, one-round loop shape."""
         log = tmp_path / "session.jsonl"
         agent = Ranger(cwd=".").with_config(run_log=str(log))
         gates = iter([gate_proc(1, "2 failed"), gate_proc(0, "all good")])
@@ -208,21 +212,31 @@ class TestLoopRoundsAndGates:
                               gate_cmd="python -m pytest -q",
                               max_iter=1)
         assert res["achieved"] is True
-        recs = records(log)
+        return log, records(log)
+
+    @staticmethod
+    def _assert_gate_record(g):
+        """A gate row: digested COMMAND (never the text), backend-free,
+        zero costs (gates never touch the ledger), verdict carried."""
+        assert g["backend"] is None and g["model"] is None
+        assert g["prompt_chars"] == len("python -m pytest -q")
+        assert g["costs_delta"]["calls"] == 0
+        assert "last_gate" not in g
+
+    def test_until_round_and_gate_records(self, tmp_path):
+        _, recs = self._one_round_green(tmp_path)
         assert [r["label"] for r in recs] == \
             ["gate", "ask", "do", "gate", "loop"]
-        pre_gate, ask_r, do_r, final_gate, loop_r = recs
-        # gate records: digested COMMAND (never the text), backend-free,
-        # zero costs (gates never touch the ledger), verdict carried
-        for g in (pre_gate, final_gate):
-            assert g["backend"] is None and g["model"] is None
-            assert g["prompt_chars"] == len("python -m pytest -q")
-            assert g["costs_delta"]["calls"] == 0
-            assert "last_gate" not in g
-        assert pre_gate["ok"] is False and pre_gate["status"] == "ok"
-        assert final_gate["ok"] is True
-        assert final_gate["prompt_sha"] == hashlib.sha256(
+        for g in (recs[0], recs[-2]):
+            self._assert_gate_record(g)
+        assert recs[0]["ok"] is False and recs[0]["status"] == "ok"
+        assert recs[-2]["ok"] is True
+        assert recs[-2]["prompt_sha"] == hashlib.sha256(
             b"python -m pytest -q").hexdigest()[:16]
+
+    def test_round_agent_runs_carry_gate_verdict_and_costs(self, tmp_path):
+        _, recs = self._one_round_green(tmp_path)
+        ask_r, do_r = recs[1], recs[2]
         # the round's agent runs carry the loop's gate verdict with them
         assert ask_r["last_gate"] == {"ok": False, "output": "2 failed"}
         assert do_r["last_gate"] == {"ok": False, "output": "2 failed"}

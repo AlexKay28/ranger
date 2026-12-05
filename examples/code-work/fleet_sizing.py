@@ -64,12 +64,23 @@ def _self_memcg_limit_bytes() -> "int | None":
     return None
 
 
+import sys
+from pathlib import Path
+
+import ranger
+
+# argv shapes: the program alone (auto-detect) or the explicit pair
+AUTO_ARGC = 1
+EXPLICIT_ARGC = 3         # program + MEMCG_LIMIT_MB + RUNNER_RSS_MB
+MIB = 1024.0 * 1024.0      # bytes per MiB, the unit both args speak
+
+
 def main() -> None:
-    if len(sys.argv) != 1 and len(sys.argv) != 3:
+    if len(sys.argv) != AUTO_ARGC and len(sys.argv) != EXPLICIT_ARGC:
         raise SystemExit(
             "usage: fleet_sizing.py [MEMCG_LIMIT_MB RUNNER_RSS_MB]")
 
-    if len(sys.argv) == 3:
+    if len(sys.argv) == EXPLICIT_ARGC:
         try:
             limit_mb = float(sys.argv[1])
             rss_mb = float(sys.argv[2])
@@ -84,7 +95,7 @@ def main() -> None:
                 "(v1 host, hidden cgroup, or no limit configured) — "
                 "pass it explicitly: fleet_sizing.py MEMCG_LIMIT_MB "
                 "RUNNER_RSS_MB")
-        limit_mb = limit_bytes / (1024.0 * 1024.0)
+        limit_mb = limit_bytes / MIB
         raise SystemExit(
             f"memcg limit is {limit_mb:.0f} MiB; now measure one real "
             f"runner's peak RSS and rerun: fleet_sizing.py "

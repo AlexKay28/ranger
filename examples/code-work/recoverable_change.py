@@ -19,6 +19,11 @@ from pathlib import Path
 
 import ranger
 
+# the demo's knobs: a doc-rail with a restore point waiting
+RUN_TIMEOUT_S = 180       # per agent run
+SHA_SNIPPET = 8           # snapshot sha chars shown on stdout
+SNAPSHOT_KEEP = 5         # refs the hidden-ref registry keeps after prune
+
 
 def main() -> None:
     target = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path.cwd()
@@ -27,11 +32,11 @@ def main() -> None:
         cwd=target,
         allow=["docs/*"],          # rail the mutation to documentation only
         snapshots=True,
-        timeout=180,
+        timeout=RUN_TIMEOUT_S,
     )
 
     tag = agent.snapshot(tag="before-doc-pass")
-    print("snapshot:", tag["tag"], tag["sha"][:8])
+    print("snapshot:", tag["tag"], tag["sha"][:SHA_SNIPPET])
 
     report = agent.do(
         "Fix only the spelling and broken-markdown errors in docs/; "
@@ -50,7 +55,7 @@ def main() -> None:
           len(restored["restored"]), "path(s)")
 
     # maintenance: bound the hidden-ref registry to the newest few refs
-    pruned = agent.snapshots_prune(keep=5)
+    pruned = agent.snapshots_prune(keep=SNAPSHOT_KEEP)
     print("snapshot refs kept:", pruned["kept"])
 
 

@@ -311,11 +311,14 @@ def test_write_returns_path_and_requires_file(tmp_path):
 # --------------------------------------------------------------------- #
 # prompt contracts of the shipped commands
 
-def test_command_prompt_contents(tmp_path):
-    agent = Ranger(cwd=tmp_path)
-    target = tmp_path / "notes.md"
-    prompts = []
+# the per-call timeout forwarded to the spawned proc in override tests
+PERCALL_TIMEOUT_S = 42
 
+
+def _fire_command_battery(agent, target, prompts):
+    """Fire one of every shipped command against a captured spawn seam,
+    recording each composed prompt; the edit target's mtime is touched
+    once so the file-modification check sees a real change."""
     def capture(cmd, **kw):
         prompts.append(cmd[-1])
         if "Edit exactly this existing file" in cmd[-1]:
@@ -324,48 +327,53 @@ def test_command_prompt_contents(tmp_path):
             os.utime(target, ns=(stamp, stamp + 1))
         return fake_run("ok")
 
+    t = PERCALL_TIMEOUT_S
     with mock.patch("ranger._engine._Popen", side_effect=capture):
         agent.summarize(target)
-        assert agent.read("notes.md", "What is the heading?", timeout=42) == "ok"
+        assert agent.read("notes.md", "What is the heading?", timeout=t) == "ok"
         agent.do("rename the files")
         target.write_text("before")
         agent.edit(target, "replace the text")
         agent.search("where is config parsed")
-        assert agent.trace("parse_config", timeout=42) == "ok"
-        assert agent.test(timeout=42) == "ok"
-        assert agent.lint(timeout=42) == "ok"
-        assert agent.diagnose("ValueError: bad token", timeout=42) == "ok"
-        assert agent.critique("src/parser.py", timeout=42) == "ok"
+        assert agent.trace("parse_config", timeout=t) == "ok"
+        assert agent.test(timeout=t) == "ok"
+        assert agent.lint(timeout=t) == "ok"
+        assert agent.diagnose("ValueError: bad token", timeout=t) == "ok"
+        assert agent.critique("src/parser.py", timeout=t) == "ok"
 
-    assert str(target.resolve()) in prompts[0]
-    assert str(target.resolve()) in prompts[1]
-    assert "What is the heading?" in prompts[1]
-    assert "do NOT modify" in prompts[1]
-    assert "rename the files" in prompts[2]
-    assert str(target.resolve()) in prompts[3]
-    assert "replace the text" in prompts[3]
-    assert "only that file" in prompts[3]
-    assert "where is config parsed" in prompts[4]
-    assert "No code changes" in prompts[4]
-    assert "parse_config" in prompts[5]
-    assert "definition, callers" in prompts[5]
-    assert "data-flow" in prompts[5]
-    assert "file:line" in prompts[5]
-    assert "do NOT modify" in prompts[5]
-    assert "test suite" in prompts[6]
-    assert "do NOT modify" in prompts[6]
-    assert "root cause" in prompts[6]
-    assert "lint and format checks" in prompts[7]
-    assert "do NOT modify" in prompts[7]
-    assert "minimal remediation" in prompts[7]
-    assert "ValueError: bad token" in prompts[8]
-    assert "do NOT modify" in prompts[8]
-    assert "root cause" in prompts[8]
-    assert "minimal fix direction" in prompts[8]
-    assert "src/parser.py" in prompts[9]
-    assert "do NOT modify" in prompts[9]
-    assert "security" in prompts[9]
-    assert "missing tests" in prompts[9]
+
+def test_command_prompt_contents(tmp_path):
+    agent = Ranger(cwd=tmp_path)
+    target = tmp_path / "notes.md"
+    prompts = []
+    _fire_command_battery(agent, target, prompts)
+
+    # which command produced which prompt index: summarize, read, do,
+    # edit, search, trace, test, lint, diagnose, critique
+    resolved = str(target.resolve())
+    expected = [
+        [resolved],
+        [resolved, "What is the heading?", "do NOT modify"],
+        ["rename the files"],
+        [resolved, "replace the text", "only that file"],
+        ["where is config parsed", "No code changes"],
+        ["parse_config", "definition, callers", "data-flow", "file:line",
+         "do NOT modify"],
+        ["test suite", "do NOT modify", "root cause"],
+        ["lint and format checks", "do NOT modify", "minimal remediation"],
+        ["ValueError: bad token", "do NOT modify", "root cause",
+         "minimal fix direction"],
+        ["src/parser.py", "do NOT modify", "security", "missing tests"],
+    ]
+    _assert_prompt_needles(prompts, expected)
+
+
+def _assert_prompt_needles(prompts, expected):
+    """Every captured prompt must contain every fragment of its row."""
+    assert len(prompts) == len(expected)
+    for prompt, needles in zip(prompts, expected):
+        for needle in needles:
+            assert needle in prompt
 
 
 def test_test_returns_harness_diagnosis_and_forwards_overrides():

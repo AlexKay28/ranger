@@ -35,6 +35,59 @@ import sys
 
 import ranger
 
+# the bounded repair loop's round budget (until mode)
+UNTIL_MAX_ITER = 3
+
+
+def _print_gate(gate_ev) -> None:
+    # the mechanical evidence — why the gate said what it said
+    print(f"\ngate: {gate_ev['kind']} -> {'ok' if gate_ev['ok'] else 'RED'}")
+    if gate_ev["output"]:
+        print("gate evidence (clipped):")
+        print(gate_ev["output"])
+
+
+def _report_attempt_mode(outcome: dict) -> int:
+    """Single-shot tri-state report; returns the process exit code.
+
+    Pre-flight first: already_green claims no run and exits clean —
+    never fake agent work."""
+    if outcome.get("already_green"):
+        print("ALREADY_GREEN: goal satisfied before any agent work")
+        print("no run consumed")
+        return 0
+    print("PASS: goal achieved in one attempt" if outcome["passed"]
+          else "FAILED: single attempt did not pass the gate")
+    if outcome["report"]:
+        print("agent's report (narration, unverified):")
+        print(outcome["report"])
+    _print_gate(outcome["last_gate"])
+    return 0 if outcome["passed"] else 1
+
+
+def _report_until_mode(outcome: dict) -> int:
+    """Bounded-loop tri-state report; returns the process exit code.
+
+    Same tri-state honesty as the single shot: pass the CALLER's
+    verdict plus last_gate evidence, never the agent's narration."""
+    if outcome.get("already_green"):
+        # the gate passed before any work — say so, claim no credit
+        print("ALREADY_GREEN: goal satisfied before any agent work")
+        print("no run consumed; steps:", outcome["steps"])
+        return 0
+    if outcome["achieved"]:
+        print("PASS: goal achieved in", outcome["iterations"], "iterations")
+        print("steps taken:")
+        for s in outcome["steps"]:
+            print(f"  - {s}")
+    else:
+        print("FAILED: budget exhausted after", outcome["iterations"],
+              "iterations")
+        print("agent's last report (narration, unverified):")
+        print(outcome["report"])
+    _print_gate(outcome["last_gate"])
+    return 0 if outcome["achieved"] else 1
+
 
 def main() -> None:
     attempt_mode = "--attempt" in sys.argv[1:]
@@ -46,52 +99,13 @@ def main() -> None:
     agent = ranger.Ranger(cwd=project, memory=False)
 
     if attempt_mode:
-        # single-shot honest sibling: pre-check, ONE do(), mechanical verdict
+        # single-shot honest sibling: pre-check, ONE do(),
+        # mechanical verdict
         outcome = agent.attempt(goal, gate_cmd=gate)
+        sys.exit(_report_attempt_mode(outcome))
 
-        if outcome.get("already_green"):
-            print("ALREADY_GREEN: goal satisfied before any agent work")
-            print("no run consumed")
-            sys.exit(0)
-
-        print("PASS: goal achieved in one attempt" if outcome["passed"]
-              else "FAILED: single attempt did not pass the gate")
-        if outcome["report"]:
-            print("agent's report (narration, unverified):")
-            print(outcome["report"])
-
-        _print_gate(outcome["last_gate"])
-        sys.exit(0 if outcome["passed"] else 1)
-
-    outcome = agent.until(goal, max_iter=3, gate_cmd=gate)
-
-    if outcome.get("already_green"):
-        # the gate passed before any work — say so, claim no credit
-        print("ALREADY_GREEN: goal satisfied before any agent work")
-        print("no run consumed; steps:", outcome["steps"])
-        sys.exit(0)
-
-    if outcome["achieved"]:
-        print("PASS: goal achieved in", outcome["iterations"], "iterations")
-        print("steps taken:")
-        for s in outcome["steps"]:
-            print(f"  - {s}")
-    else:
-        print("FAILED: budget exhausted after", outcome["iterations"],
-              "iterations")
-        print("agent's last report (narration, unverified):")
-        print(outcome["report"])
-
-    _print_gate(outcome["last_gate"])
-    sys.exit(0 if outcome["achieved"] else 1)
-
-
-def _print_gate(gate_ev) -> None:
-    # the mechanical evidence — why the gate said what it said
-    print(f"\ngate: {gate_ev['kind']} -> {'ok' if gate_ev['ok'] else 'RED'}")
-    if gate_ev["output"]:
-        print("gate evidence (clipped):")
-        print(gate_ev["output"])
+    outcome = agent.until(goal, max_iter=UNTIL_MAX_ITER, gate_cmd=gate)
+    sys.exit(_report_until_mode(outcome))
 
 
 if __name__ == "__main__":
