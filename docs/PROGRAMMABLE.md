@@ -48,6 +48,35 @@ values illustrate admission policy. Choose limits appropriate to your
 provider. The log path is relative to the Python host. Keep it outside
 the worker's write access when record integrity matters.
 
+### Decide which action to take
+
+`rangers.Decider(model, *, backend="opencode", system="", timeout=60, effort="medium", pricing=None, estimated_call_usd=None)`
+lets a separate model choose from labels supplied by Python. The model ID is
+passed to the backend you configure. Here JEV is a scripted example label.
+
+```python
+from rangers import Decider, ScriptedBackend
+
+router = Decider("JEV", backend=ScriptedBackend(["review"]))
+decision = router.decide("Which action comes next?", ["retry", "review"],
+                         evidence={"attempts": 2, "exit_code": 1})
+assert decision.choice == "review"
+print(decision.metrics.cost_source)
+```
+
+Pass at least two distinct, printable labels and JSON-compatible evidence.
+Each call uses a fresh worker, disables automatic retries and sets `auto=False`.
+Codex uses read-only mode. Other adapters may still have tools or write access.
+Only send evidence the backend may read. After trimming surrounding whitespace,
+the answer must match one label exactly. Catch `RangerProtocolError` on an
+invalid reply. Backend errors propagate. Inspect `error.metrics` on a failed
+dispatch or invalid reply.
+
+Use `decision.choice` to select an action defined in your code. Keep goal
+verification independent. Account for `decision.cost_usd` separately from
+the worker's budget and run metrics. Unknown cost is `None`.
+Run `python -m rangers.recipes.decider` for the offline invoice example.
+
 ### Portable agents and persistent goals
 
 Run `python -m rangers.recipes.workflow` for a complete offline example.

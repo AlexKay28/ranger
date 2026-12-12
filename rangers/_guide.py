@@ -10,6 +10,7 @@ from . import __version__, discover_backends
 from .demo import run_repair
 
 RECIPES = {
+    "decider": "Route a failed check to a worker using a separate decision model.",
     "workflow": "Save a goal and agent bundle, then run dependent workers twice.",
     "preflight": "Compare cost admission and effort settings before switching workers.",
     "demo": "Repair a wrong answer under an attempt limit.",

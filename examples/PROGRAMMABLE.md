@@ -10,6 +10,10 @@ are fixtures. See [agent and cost accounting](../docs/PROGRAMMABLE.md#agent-syst
 [The source](../rangers/recipes/workflow.py) shows how two dependent
 workers reuse an agent bundle and verify saved work in a second session.
 
+**Decision model** — run `python3 -m rangers.recipes.decider` to see
+[a scripted router](../rangers/recipes/decider.py) choose between worker
+repair and human review. Python verifies the repaired invoice.
+
 ## Start here
 
 For a single standalone script run `python3 -m rangers demo --source` from

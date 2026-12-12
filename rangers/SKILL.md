@@ -1,6 +1,6 @@
 ---
 name: rangers
-description: Build and test Python workflows using the programmable rangers package. Use for Agent, AgentBundle, Goal, Harness, Step, Workflow, Job, verification gates, replay, cost telemetry, evaluate, or optimize. Existing singular ranger workflows use a separate API.
+description: Build and test Python workflows using the programmable rangers package. Use for Decider, Agent, AgentBundle, Goal, Harness, Step, Workflow, Job, verification gates, replay, cost telemetry, evaluate, or optimize. Existing singular ranger workflows use a separate API.
 ---
 
 # Program a verified agent workflow
@@ -30,6 +30,7 @@ On 0.13.0, use `python -c "import inspect, rangers as r; print(r.__version__, in
 
 ## Choose a workflow
 
+- For model routing, use `Decider.decide(question, options, evidence=...)` and branch on `.choice`. Keep gates independent and count decision costs separately. See `python -m rangers examples decider`.
 - For one local command, use `Ranger().gate(command)`. Inspect `.ok`, `.code` and `.output`. A timeout has `code=None`. A model's `check()` is a judgment.
 - For one repair, use `Ranger(cwd=project).loop(instruction, gate=command, max_iter=2)`.
 - For a reusable method, separate worker configuration, goal and budget as below. For ordered subtasks use `Harness(Step(name, instruction, command, max_iter=2), ..., final_checks=[...])`.

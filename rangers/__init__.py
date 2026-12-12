@@ -42,6 +42,7 @@ from .adapters import discover_backends
 from .agent import Ranger
 from .bundle import AgentBundle
 from .config import DEFAULT_MODEL
+from .decider import Decider
 from .evaluation import evaluate, optimize
 from .experiment import Agent, Budget, Goal, Pricing
 from .harness import Harness, Step
@@ -57,7 +58,7 @@ __all__ = ["Ranger", "Result", "RangerError", "RangerTimeout", "RangerHarnessErr
            "summarize", "goal", "loop", "Harness", "Step",
            "ScriptedBackend", "RangerProtocolError", "evaluate",
            "Agent", "Budget", "Goal", "Pricing", "optimize",
-           "AgentBundle", "Job", "Workflow", "discover_backends"]
+           "AgentBundle", "Decider", "Job", "Workflow", "discover_backends"]
 
 # The module-level verbs make the common one-agent script case read like
 # ordinary Python. Assign `rangers.default` to a configured Ranger to replace it.
