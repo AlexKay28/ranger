@@ -1,0 +1,5 @@
+{
+  "id": "isolation",
+  "prompt": "An agent must answer a question about a disposable workspace without editing files. Choose the rangers method (ask or do) and the Ranger constructor option that sets the working directory. Return JSON with keys method, option, explanation.",
+  "expected": {"method": "ask", "option": "cwd"}
+}

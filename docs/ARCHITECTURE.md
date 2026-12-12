@@ -142,7 +142,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      23 files, 871 tests — fully mocked, well under
+├── tests/                      36 test modules, 1150 offline tests under
 │                               the one-minute suite budget
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
@@ -151,14 +151,21 @@ ranger/
 
 ## Quality posture
 
-- 871 tests <!-- tests:871 -->, well under the enforced 60-second suite
+- 1150 tests <!-- tests:1150 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
-- Every feature is live-verified against real harnesses before
-  shipping; the suite itself fully mocks subprocesses, so CI runs on
-  any machine with no CLIs and no API keys.
-- `main` is the only branch; releases are tagged (current package version:
-  `0.12.0`), CI green on every push.
+- CI exercises real shell commands and scripted agents without provider credentials.
+  Live backend behavior requires separate verification.
+
+## Programmable preview
+
+The distribution also includes [`rangers`](PROGRAMMABLE.md), a separate
+command-based API. Its `agent.py`, `adapters.py` and `process.py` implement
+worker execution. `harness.py` handles incremental execution and replay,
+and `evaluation.py` compares Python workflows in fresh workspaces. This
+preview has its own configuration and registry. The original `ranger` API
+retains callable gates, async methods, safety rails and run logging.
+Those settings do not carry over to the preview.
 
 One-liner for a stranger: *ranger turns the headless opencode/codex
 CLIs into a Python library — the agent is a function call, and the

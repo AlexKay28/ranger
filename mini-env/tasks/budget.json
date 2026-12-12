@@ -1,0 +1,5 @@
+{
+  "id": "budget",
+  "prompt": "There are 3 tasks, each allowed at most 2 attempts. One attempt makes one Ranger.ask call and retries=0. What is the maximum number of calls? Does retries=0 itself implement task-level improvement? Return JSON with keys max_calls (integer), task_improvement (boolean), explanation.",
+  "expected": {"max_calls": 6, "task_improvement": false}
+}

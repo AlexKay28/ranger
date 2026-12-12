@@ -4,3 +4,6 @@ include SKILL.md
 include docs/cheatsheet.png
 include docs/*.md
 include scripts/cheatsheet.py
+recursive-include examples *.py *.md
+include mini-env/README.md mini-env/SKILL.md mini-env/run.py mini-env/triage_check.py
+recursive-include mini-env/tasks *.json

@@ -1,0 +1,5 @@
+{
+  "id": "gate",
+  "prompt": "A test command exits with code 1 and prints '2 failed'. A teammate says agent.check('tests pass') returned True. Which result mechanically establishes whether the command passed? Return JSON with keys source, passed, explanation. source must be either gate or check, and passed must be a boolean.",
+  "expected": {"source": "gate", "passed": false}
+}

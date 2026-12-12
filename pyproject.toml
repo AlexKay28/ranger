@@ -40,7 +40,8 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["ranger"]
+packages = ["ranger", "rangers"]
 
 [tool.setuptools.package-data]
 ranger = ["py.typed"]
+rangers = ["py.typed"]

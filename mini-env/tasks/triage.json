@@ -1,0 +1,6 @@
+{
+  "id": "triage",
+  "kind": "python",
+  "prompt": "Write a complete Python program as the JSON string field 'program' (and a nonempty 'explanation'). It runs in a working directory containing tickets.json, a JSON list of objects with id and text. Use rangers.Ranger with backend='fixture', cwd='.', memory=False and pretty=False. For every ticket, call agent.ask with a prompt containing that ticket's text and use its stripped response as the priority. Write decisions.json as a JSON list in input order, each object containing exactly id and priority. Then use agent.gate to run a command that checks decisions.json is valid JSON, and exit nonzero if the gate fails. The backend returns a priority string; do not hardcode decisions. Use only the standard library and rangers. Return only the JSON object.",
+  "expected": {}
+}

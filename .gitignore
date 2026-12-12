@@ -10,3 +10,12 @@ venv/
 
 # secrets
 .env.local
+.env
+.env.*
+!.env.example
+mini-env/results/
+growth-loop-log.md
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/

@@ -1,5 +1,7 @@
 # ranger examples
 
+See [programmable harness examples](PROGRAMMABLE.md) for offline exercises with `import rangers`.
+
 Runnable applications over `ranger`, organized by the job you want to do.
 Install the package first (`pip install rangers`, or `pip install -e .[dev]`
 from a clone). Every script is main-guarded, so importing it has no side

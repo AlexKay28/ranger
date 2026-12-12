@@ -1,5 +1,11 @@
 # ranger
 
+**Programmable harness preview** · [Methodology](docs/METHODOLOGY.md) · [API](docs/PROGRAMMABLE.md) · [Offline examples](examples/PROGRAMMABLE.md)
+
+From this checkout, try `python3 -m examples.compare_harnesses`. Use
+`import rangers` for command-based steps, final checks, replay, and evaluation.
+Existing `import ranger` workflows keep their callable gates and full API.
+
 ![CI](https://github.com/AlexKay28/ranger/actions/workflows/ci.yml/badge.svg)
 [![PyPI](https://img.shields.io/pypi/v/rangers)](https://pypi.org/project/rangers/)
 [![Downloads](https://img.shields.io/pypi/dm/rangers)](https://pypi.org/project/rangers/)

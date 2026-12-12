@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 import ranger
+import rangers
 from ranger import Ranger
 from ranger._util import _RUN_KEYS
 
@@ -127,14 +128,14 @@ def test_examples_compile_and_are_main_guarded():
 
 
 def test_examples_use_only_shipped_api():
-    shipped = set(dir(Ranger)) | {"models", "Ranger"} | set(dir(ranger))
-    shipped = {s for s in shipped if not s.startswith("_")}
     for path in sorted((REPO / "examples").rglob("*.py")):
         src = path.read_text()
+        api = rangers if re.search(r"^(?:import|from) rangers\b", src, re.M) else ranger
+        shipped = {name for name in dir(api.Ranger) + dir(api) if not name.startswith("_")}
         used = {
             name
             for tup in re.findall(
-                r"agent\.(\w+)\(|ranger\.Ranger\.(\w+)\(|ranger\.(\w+)", src
+                r"agent\.(\w+)\(|rangers?\.Ranger\.(\w+)\(|rangers?\.(\w+)", src
             )
             for name in tup
             if name and not name.startswith("_")
@@ -426,3 +427,13 @@ def test_architecture_file_map_covers_every_module():
         f"ARCHITECTURE.md file map misses modules: {missing} — document "
         f"each module's role (read its module docstring)"
     )
+
+def test_programmable_reference_covers_public_interface():
+    reference = (REPO / "docs" / "PROGRAMMABLE.md").read_text()
+    for name in rangers.__all__:
+        assert f"`rangers.{name}" in reference, name
+    for name in inspect.signature(rangers.Ranger).parameters:
+        assert f"`{name}" in reference, name
+    for name, method in inspect.getmembers(rangers.Ranger, inspect.isfunction):
+        if not name.startswith("_"):
+            assert f"`{name}" in reference, name

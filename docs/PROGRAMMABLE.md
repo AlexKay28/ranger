@@ -1,0 +1,688 @@
+# Programmable harness API
+
+Use `import rangers` for this API. Both packages ship in the same distribution.
+The existing [ranger API](API.md) retains its callable gates, session controls,
+async methods, and independent backend registry. Use one API consistently
+within a workflow. The two Ranger classes have different gate return types
+and are not interchangeable. This preview is available from the source checkout.
+
+## Programmable harnesses
+
+`rangers.Step(name, instruction, gate, max_iter=3)` specifies a named task,
+a trusted local shell command and a nonnegative integer goal budget.
+`rangers.Harness(*steps, final_checks=(), max_attempts=None, total_timeout=None)` takes one or more ordered steps with unique names.
+Use nonblank strings. Reuse a definition across workspaces or model settings.
+
+- `plan()` returns JSON-compatible `steps` and `max_attempts` without executing
+  anything. The bound counts Ranger goal calls. Each CLI may make multiple
+  model requests. Timeouts apply separately to each command.
+- `run(agent)` calls `agent.gate(command)` before work and after each goal.
+  Only exit code zero advances to the next step. A timeout counts as a
+  failed check. Each attempt receives the step instruction and latest
+  failure evidence through `agent.goal(instruction, memory=False, retries=0)`.
+  This disables Ranger transcript recall, recording and automatic retries.
+  The workspace persists across attempts. No rollback occurs.
+- The returned `Result` contains `achieved`, total goal calls in `iterations`,
+  `failed_step` (or `None` on success), and ordered `events`. Exhaustion stops
+  later steps. Execution exceptions propagate.
+- `replay(events)` applies the same decision logic to recorded inputs offline.
+  It raises `ValueError` on missing, extra, malformed or divergent events.
+  It checks the executed path only. Unused budget or unvisited steps can
+  change without affecting that path. Replay cannot establish whether the
+  workspace passes today or predict what another model would do.
+
+Each event contains `step`, `kind` and `attempt`. Gate events record `command`,
+`code` (null on timeout) and `output` with the number of completed attempts,
+starting at zero. Goal events record the one-based attempt, `instruction`
+passed to the worker and its `report`. Save with `json.dumps(result.events)`.
+Keep traces private. They may include source text, secrets and command output.
+Choose trusted gates and avoid printing sensitive data because failure output
+is forwarded to the worker. Gates run with the Python process's permissions.
+
+For a custom worker, implement the two methods above. Return an object with
+`code` and `output` from `gate` and a string from `goal`. The
+[offline example](../examples/programmable_harness.py) overrides only `goal`.
+
+### Final acceptance and global budgets
+
+```python
+from rangers import Harness, Ranger, Step
+
+pipeline = Harness(
+    Step("parser", "Handle blank lines", "python -m pytest -q tests/test_parser.py", 2),
+    Step("format", "Fix formatting", "ruff format --check .", 2),
+    final_checks=["python -m pytest -q", "ruff format --check ."],
+    max_attempts=3,
+    total_timeout=300,
+)
+result = pipeline.run(Ranger(timeout=90))
+if not result:
+    print(result.failed_step, result.get("stop_reason"), result.events[-1])
+```
+
+- `final_checks` run after all steps, in order, until the first failure.
+  They receive no repair attempts. Use read-only checks so later checks
+  cannot undo earlier results. An unsuccessful check sets `failed_step` to
+  `final_check:1`, `final_check:2` and so on. With no final checks, success
+  means each step passed when visited.
+- `max_attempts` caps the total number of goals across steps. Checks still
+  run at zero remaining attempts. The plan reports the effective cap.
+- `total_timeout` sets a monotonic deadline for a live run. Ranger caps each
+  command to the smaller of the remaining budget and the worker timeout.
+  Custom workers used with a deadline must accept `timeout=` on both methods.
+  An in-process callback must cooperate with timeouts. Ranger cannot preempt
+  arbitrary Python or guarantee that cleanup finishes before the deadline.
+- Inspect `result.get("stop_reason")` for `max_attempts` or `total_timeout`
+  when a global limit terminates execution. A deadline event identifies the
+  pending action and whether it started. Normal step exhaustion is reported
+  by `failed_step`. A shorter worker timeout can still raise `RangerTimeout`
+  on a goal. There is no automatic rollback.
+- Boolean conversion of a `Result` follows `achieved` for harnesses and loops,
+  or `passed` for reviews. For other results normal dictionary truthiness applies.
+
+### Incremental execution and versioned traces
+
+Use `state = pipeline.start()` for a long-running host. Call
+`request = state.next_action()`, execute it, then call `state.advance(event)`
+with the request and outcome fields shown below. This consumes one event at
+a time. Invalid events raise `ValueError` without consuming the request.
+`state.result` is `None` while pending. Test `state.result is not None`
+to distinguish completion from success. The host enforces timeouts on
+external actions. A new state starts a fresh clock, so store a separate
+absolute deadline for cross-process recovery.
+
+```python
+import json
+
+trace = pipeline.trace(result, metadata={"revision": "example", "backend": "codex"})
+restored = pipeline.replay_trace(json.loads(json.dumps(trace)))
+assert restored == result
+```
+
+The envelope stores schema version 1, the complete effective plan, run ID,
+elapsed seconds when known, JSON metadata and events. Replay rejects an
+unsupported schema or changed plan, including unvisited steps. Choose
+metadata explicitly. Treat all traces as sensitive and use trusted storage.
+Replay validates consistency, not authenticity. For checkpoints between
+actions see [resume_after_failure.py](../examples/resume_after_failure.py).
+
+### Drive one action at a time
+
+`next_action(events=())` validates the recorded prefix and returns a fresh
+JSON-compatible request. It executes nothing. A host can pause, authorize
+the request, choose a worker, or persist the trace after each action.
+
+```python
+from rangers import Harness, Ranger, Step
+
+worker = Ranger(cwd=".")
+pipeline = Harness(Step("test", "Fix the tests", "python -m pytest -q", 2))
+events = []
+while (request := pipeline.next_action(events)) is not None:
+    if request["kind"] == "gate":
+        check = worker.gate(request["command"])
+        events.append(dict(request, code=check.code, output=check.output))
+    else:
+        report = worker.goal(request["instruction"], memory=False, retries=0)
+        events.append(dict(request, report=report))
+result = pipeline.replay(events)
+```
+
+`None` means the run ended, including exhaustion. Read `result.achieved` to
+distinguish the outcomes. Each call scans the prefix again. Prefer `run` for
+long uninterrupted runs. The host owns the workspace and must prevent
+duplicate execution when resuming. Use trusted records because replay checks
+consistency and cannot authenticate the recorded outcomes.
+
+## Scripted workers and evaluation
+
+`rangers.ScriptedBackend(responses)` consumes one string or callback per goal
+or other model call, in order. Callbacks take the full prompt and return a
+string. No CLI is spawned for inference. Shell gates still execute normally.
+The instance records prompts and is stateful. Pass a new instance for a
+fresh queue when using `with_config`. Running out raises `RangerHarnessError`.
+File attachments are unsupported. Use trusted Python callbacks.
+
+```python
+from rangers import Ranger, ScriptedBackend
+
+backend = ScriptedBackend(["YES", lambda prompt: "recorded"])
+worker = Ranger(backend=backend)
+assert worker.check("Is the fixture ready?")
+assert worker.ask("Continue") == "recorded"
+assert len(backend.prompts) == 2
+```
+
+`rangers.evaluate(harnesses, tasks, repetitions=1)` compares a mapping of
+named Python workflows against a mapping of named task specifications. A task
+has a nonblank `instruction`, an optional `setup(path)`, and a required
+`verify(path)` returning a bool. Each repetition has a fresh temporary
+directory. A workflow receives `task.name`, `task.instruction`, `task.cwd`
+and `task.check()`. Call the latter immediately after the first attempt for
+first-pass measurement. The evaluator always independently checks the final
+workspace after the workflow, even if the workflow raises. It records errors
+by stage. An error prevents a pass.
+
+Workflows can return a mapping with measured `goal_calls` and `model_calls`.
+The JSON-compatible report contains `runs` and `summaries` with success rates,
+mean elapsed seconds, mean calls and observation counts. Missing measurements
+remain null. Goal counts and model requests can differ. This is a local
+runner for trusted callables, with no sandbox or automatic spending limit.
+See [compare_harnesses.py](../examples/compare_harnesses.py).
+
+## Installation & requirements
+
+```bash
+pip install -e .          # or: pip install .
+```
+
+Requires a harness CLI on PATH: [opencode](https://opencode.ai) (the
+default backend) and/or [codex](https://github.com/openai/codex) — opencode
+is only needed if you actually use the default backend. On a distro-pegged
+pip (e.g. 22.x) an editable install can fail with "build backend is missing
+the build_editable hook" — fix the tool, not the package:
+`pip install -U pip`, then retry.
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `RANGER_MODEL` | Default model when `Ranger(model=...)` is not given. Priority: explicit `model=` argument → `RANGER_MODEL` → package `DEFAULT_MODEL` (`openrouter/anthropic/claude-sonnet-4.5`). |
+| `NO_COLOR` | Disables terminal colors in the live progress UI (UI is on stderr only). |
+
+Operational detail: `opencode run` resolves its working directory from the
+`PWD` environment variable, not merely from the process cwd — ranger sets
+`PWD` on every run when `cwd` is provided, so files reliably land where you
+pointed the agent.
+
+## Child process environment
+
+Each harness child inherits `os.environ`, including any secrets present in
+that environment. When `agent.cwd` is set, ranger gives the child
+`PWD=agent.cwd`. The `env` setting is an overlay: its values replace or add
+to inherited environment values rather than replacing the inherited
+environment wholesale.
+
+## Module attributes
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `rangers.Ranger` | class | The agent class (below). |
+| `rangers.Result` | class | A `dict` whose result keys are also readable as attributes; missing keys raise `AttributeError`. |
+| `rangers.RangerError` | exception | Base class for Ranger operation failures. |
+| `rangers.RangerTimeout` | exception | A harness operation exceeded its timeout. |
+| `rangers.RangerHarnessError` | exception | The harness CLI was unavailable or failed unexpectedly. |
+| `rangers.DEFAULT_MODEL` | str | Package-default model ID (opencode backend). |
+| `rangers.default` | `Ranger \| None` | Lazily created default agent used by the module-level verbs. Assign a configured `Ranger`, such as `rangers.default = rangers.Ranger(model="...")`, before calling a verb to replace it. |
+| `rangers.goal(instruction)` | function | Work on an instruction with the default agent. |
+| `rangers.loop(instruction, gate, max_iter=3)` | function | Repeat work until a shell command succeeds or the attempt budget is exhausted. |
+| `rangers.ask(prompt)` | function | Call `rangers.default.ask(prompt)`, creating `Ranger()` on first use. |
+| `rangers.do(goal)` | function | Call `rangers.default.do(goal)`. |
+| `rangers.check(condition)` | function | Call `rangers.default.check(condition)`. |
+| `rangers.gate(command)` | function | Call `rangers.default.gate(command)`. |
+| `rangers.items(question)` | function | Call `rangers.default.items(question)`. |
+| `rangers.choose(question, options)` | function | Call `rangers.default.choose(question, options)`. |
+| `rangers.write(task, path=None)` | function | Call `rangers.default.write(task, path)`. |
+| `rangers.search(goal)` | function | Call `rangers.default.search(goal)`. |
+| `rangers.summarize(file)` | function | Call `rangers.default.summarize(file)`. |
+| `rangers.backends()` | function | Sorted names of all registered harness backends. |
+| `rangers.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
+
+`__version__` is available as `rangers.__version__` but is not part of the
+supported import surface.
+
+Design backbone: [PARADIGM.md](PARADIGM.md) — the agent is a function call;
+Python owns the loop.
+
+---
+
+## Ranger constructor — all settings
+
+```python
+rangers.Ranger(
+    model=None,            # str | None — opencode model id "provider/model"
+    cwd=None,              # str | Path — agent working directory
+    timeout=600.0,         # seconds; RangerError on expiry
+    retries=0,             # retry only RangerTimeout/RangerHarnessError
+    env=None,              # overlay inherited os.environ for child process
+    auto=True,             # auto-approve tool permissions
+    mode=None,             # named opencode agent: "build"/"plan"/"general"/custom
+    title=None,            # run title for opencode
+    pretty=True,           # live wizard-style UI on stderr
+    memory=True,           # record + recall conversation context
+    history_limit=None,    # optional retained conversation pairs
+    memory_budget=20000,   # recall cap in characters
+    skills=None,           # allow-list: md files/dirs via --file, prose grants
+    effort="medium",       # "low" | "medium" | "high" depth directive
+    stats=False,           # JSON-mode runs; telemetry in agent.last
+)
+```
+
+### Per-run settings, at a glance
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `model` | `RANGER_MODEL` env → `DEFAULT_MODEL` | opencode model id, "provider/model" |
+| `cwd` | `None` (process cwd) | agent working directory (also drives the `PWD` fix) |
+| `timeout` | `600.0` | seconds before `RangerError` |
+| `retries` | `0` | retry only `RangerTimeout` and `RangerHarnessError` |
+| `env` | `None` | overlays inherited `os.environ` for the child process |
+| `auto` | `True` | auto-approve tool permissions (headless-friendliness) |
+| `mode` | `None` | named opencode agent ("build", "plan", "general", custom) |
+| `title` | `None` | run title for opencode |
+| `pretty` | `True` | live wizard UI on stderr (auto-off outside TTY) |
+| `memory` | `True` | record + recall conversation context |
+| `memory_budget` | `20000` | recall cap in characters |
+| `skills` | `None` | allow-list: files/dirs via `--file`, prose as grants |
+| `effort` | `"medium"` | "low"/"medium"/"high" depth directive |
+| `stats` | `False` | JSON-mode runs + telemetry in `agent.last` |
+| `backend` | `"opencode"` | which harness to drive — see Backends below |
+
+### Per-call overrides
+
+Every command method (`ask`, `summarize`, `write`, `do`, `search`, `check`,
+`choose`, `items`) accepts any of the run settings above as a keyword, applying it to
+that single call only — **except `cwd`**, which is agent identity and is
+constructor/`with_config`-only. Unknown keywords raise `TypeError`
+immediately — typos fail loudly, never silently. Priority rules:
+
+- Per-call value beats constructor value.
+- Model: per-call `model=` → constructor `model=` → `RANGER_MODEL` env →
+  package default **resolved per effective backend** (a per-call
+  `backend=` switch never inherits the other backend's default; codex
+  without an explicit model uses its own `config.toml` default and passes
+  no `-m` at all). Passing `model=None` clears an explicit selection for
+  that call and falls back to the environment or backend default.
+- Agent selection: per-call `mode=` → constructor `mode=`.
+- `effort="high"` requests deep reasoning from the selected backend; `effort`
+  ∈ {low, medium, high} — anything else raises
+  (`ValueError` at construction, `TypeError` per-call).
+- **Fact commands run pure**: `check`, `choose`, `items`, `search` and `summarize`
+  skip history recall — a verdict is about the repo, not the chat.
+
+Harness sessions are never resumed. To continue a dialogue, use the visible
+`agent.context`; for a deliberate one-off handoff, include prior output in the
+next prompt.
+
+`history_limit` is a constructor or configured-copy option. After each recorded
+call, retain up to twice this count of messages. Zero retains none after a
+recorded call. The default `None` is unlimited. `memory_budget` separately
+controls recall size. Empty compaction responses raise `rangers.RangerProtocolError`
+and preserve the previous history. This subclass of `RangerHarnessError` also
+reports invalid structured CLI output, including incomplete Codex turns.
+
+### `with_config(**overrides) -> Ranger`
+
+Returns a **copy** of the agent with settings overridden (the original is
+untouched). Accepts every constructor run-setting plus `cwd` (normalized to
+an absolute path; `cwd=None` restores the process-cwd default) and
+`memory_budget`. Unknown keys raise `TypeError`. The copy takes a
+**snapshot** of `context` and `last` — the two agents' histories diverge
+from the copy point on. The copy also owns its `env` and `skills` containers.
+
+    smart = rangers.Ranger(model="…sonnet…")
+    fast = smart.with_config(model="…flash…", mode="build")
+
+---
+
+## Commands
+
+### `goal(instruction, **ov) -> str`
+
+Send an instruction to the agent and return its report. It accepts the same
+per-call settings as `ask()`.
+
+### `loop(instruction, gate, max_iter=3, **ov) -> Result`
+
+Run the shell command `gate` before work and after each attempt. While it
+fails, call `goal()` with the instruction and the gate output, up to
+`max_iter` times. Returns `achieved`, `iterations`, `code`, `output`, and
+`reports`. A gate that passes initially returns zero iterations; an exhausted
+budget returns `achieved=False`. Agent failures raise as usual. The gate runs
+with the agent's configured cwd, environment and timeout. Per-call `env` and
+`timeout` overrides apply to both the gate and the agent attempts.
+Unknown run options and invalid backend, effort, timeout, retries, or memory budget values are
+rejected before the first gate runs, including when `max_iter=0`.
+
+All commands below are also available as module-level verbs: for example,
+`rangers.ask(prompt)` delegates to `rangers.default.ask(prompt)`. Import them
+for pseudocode-like scripts: `from rangers import ask, do, check, gate, items,
+choose, write, search, summarize`.
+
+Commands are synchronous function calls: they return a typed value or raise a
+Ranger exception. Compose calls and control flow in ordinary Python; ranger
+does not provide a streaming or chat runtime. Keep plan → act → verify loops
+visible, for example:
+
+```python
+while not (tests := rangers.gate("python -m pytest -q")):
+    rangers.do(f"make the failing tests pass:\n{tests.output}")
+```
+
+### Non-goals
+
+- No remote-agent management: ranger runs one agent on one machine, in real
+  time. Coordinate agents, queues, or remote execution in the surrounding
+  Python application.
+
+### `ask(prompt, **ov) -> str`
+
+Raw prompt in, raw answer out. The escape hatch all other commands build on.
+
+### `summarize(file, **ov) -> str`
+
+Reads a file (path may be absolute or relative) and returns a concise
+summary. **Relative paths resolve against the agent's `cwd`, never the
+Python process's.**
+
+### `write(task, path=None, *, validate=None, **ov) -> str`
+
+Return the requested file path or a generated Markdown path in the agent
+working directory. Existing files and validated outputs use a fresh sibling
+file. Ranger checks that it is a regular file, runs the optional
+`validate(candidate_path)` callback and only replaces the destination on
+success. A validator must return exactly `True`. A missing artifact, a symlink
+or failed validation raises `RangerError`. Callback exceptions propagate.
+A backend with filesystem access can still modify other paths directly.
+See [verified_extraction.py](../examples/verified_extraction.py).
+
+### `do(goal, **ov) -> str`
+
+Free-roaming filesystem work: the agent may create/edit/delete files and
+run shell commands in its cwd, then reports what it did, which files
+changed, and what failed. This is "run it like from the CLI".
+
+### `search(goal, **ov) -> str`
+
+Read-only codebase search (grep/glob over the working directory). Returns a
+multiline `file:line` report. The prompt forbids code changes. **Local
+files only — the prompt contract steers away from web tools; there is no
+technical wall.** For web work, use `ask()` with an explicit web-research
+prompt.
+
+### `check(condition, *, strict=True, **ov) -> bool`
+
+The first line must contain only YES or NO, ignoring case and whitespace.
+One evidence line may follow. An invalid reply raises `RangerProtocolError`.
+Use `strict=False` only for compatibility with the earlier parser, which can
+interpret conversational prose as a verdict. Neither mode proves that the
+model actually verified the condition. Use a gate for mechanical checks.
+
+### `choose(question, options, **ov) -> str`
+
+Exact case-insensitive options take precedence. As a fallback Ranger strips
+surrounding whitespace, quotes, and backticks plus one trailing period from the
+agent reply, then matches an option exactly except for case. Other punctuation
+or explanation makes it a non-match. ranger returns the original option string.
+Any non-match raises `RangerError`; it never guesses. `options` must be
+non-empty strings unique ignoring case. This is a pure query: recalled history
+is skipped.
+
+### `items(question, **ov) -> list[str]`
+
+Returns short strings for a fact-style list question. The agent replies with one
+item per `- `-prefixed line; ranger parses those non-empty lines, and no parsed
+lines returns `[]`. This is a pure query: recalled history is skipped.
+
+### `gate(command, timeout=None) -> result`
+
+Ranger merges stdout and stderr at the source, spools the output to a
+temporary file, and reads only the tail into memory. Disk usage can grow
+with the command output.
+
+The model-free sibling of `check`: runs a shell command in the agent cwd
+and returns a small result object. It is truthy exactly when `code == 0`, so
+existing `if agent.gate(command):` control flow keeps working. Its attributes
+are `ok` (bool), `code` (the integer exit code, or `None` on timeout), and
+`output` (combined stdout and stderr, limited to its final roughly 4,000
+characters). On timeout, `output` includes `timed out after <N>s` and
+includes any text output available from the process. Timeout default: the
+agent's `timeout`. The instance method also accepts a keyword-only `env`
+override; `env=None` inherits the process environment instead of using the
+agent's configured overlay. Pure `subprocess` —
+never recorded into context, never costs tokens.
+
+## Context state (memory)
+
+`agent.context` is a list of classic **OpenAI-format** messages:
+`{"role": "user"|"assistant"|"system", "content": str}`.
+
+- Every command automatically records its **raw** request and answer (never
+  the context-prefixed prompt, so transcripts cannot nest/explode).
+- Subsequent **dialogue** commands (`ask`, `do`, `write`, `context_*`)
+  recall the most recent messages that fit inside `memory_budget`
+  characters, prepended as a `## Previous interaction in context` block
+  before the `## Current request`.
+- **Fact commands run pure**: `check`, `choose`, `items`, `search` and `summarize` never see
+  conversation history — a verdict must not be a function of chat
+  (paradigm law: context memory colors your dialogues, never your facts).
+- `memory=False` (constructor or single call) disables both recording and
+  recall. `gate()` and `models()` never touch the transcript.
+
+| Method | Effect | Returns |
+|---|---|---|
+| `context_summarize()` | Asks the agent for a digest of the recorded history; history left untouched. | `str` (empty if no history) |
+| `context_compact()` | Replaces the whole history with one `{"role": "system", "content": digest}` message — future runs recall a bounded summary. | `str` digest |
+| `context_clear()` | Wipes the recorded context. | the previous list |
+
+---
+
+## Skills allow-list
+
+`skills` entries resolve by type — **relative paths resolve against the
+agent's `cwd`** (the world the harness operates in), and are converted to
+absolute paths before the harness sees them, so opencode and codex attach
+the same file:
+
+| Entry | Behavior |
+|---|---|
+| markdown file path | attached with opencode's real `--file` flag; codex inlines the file text into the prompt |
+| directory path | every `*.md` inside is attached (sorted); no markdown → `RangerError` |
+| plain prose string | injected as a `## Allowed skills / operating grants` bullet — applied after context recall, so it can never be overwritten |
+
+`Ranger(skills=[...])` sets the default; per-call `skills=[...]` replaces it
+for that one run; a single entry may be passed bare (`skills="SKILL.md"`).
+
+## Effort
+
+| Effort | Prompt directive | Thinking blocks |
+|---|---|---|
+| `low` | "be brief, minimal ceremony" | off |
+| `medium` | none | as configured |
+| `high` | "work carefully, verify before replying" | forced on |
+
+## Stats
+
+`stats=True` switches runs to `--format json` (still returning the plain
+string) and records telemetry after each command:
+
+```python
+agent.last == {
+  "label":   "do",          # which command ran
+  "wall_s":  6.83,          # round-trip seconds
+  "model_s": 4.27,          # model part time, from opencode timing blocks
+  "parts":   1,             # number of text parts
+  "chars":   265,           # answer length
+}
+```
+
+Honesty note: the opencode JSON stream carries timing but **no token/cost
+accounting** — ranger reports only what mechanically exists.
+
+## Models discovery
+
+`Ranger.models(match=None, backend="opencode") -> list[str]` (static):
+delegates to the backend adapter. opencode runs `opencode models`; codex
+cannot enumerate models and raises `RangerError` pointing at
+`~/.codex/config.toml` / `model=`. No agent, no tokens, no context recording.
+
+## Multi-agent workflows
+
+`review()` is an ordinary typed call between a builder and critic. Keep any
+build-review-fix loop in the caller's Python code; see `examples/multi_agent.py`
+for short multi-agent recipes built from `ask()`, `do()`, and `review()`.
+
+```python
+task = goal
+for _ in range(3):
+    report = builder.do(task)
+    verdict = critic.review(goal, author=report)
+    if verdict.passed:
+        break
+    task = f"{goal}\n\nAddress the review:\n{verdict.changes}"
+```
+
+### `review(subject, author=None) -> Result` (method on the REVIEWER)
+
+Reviews the `subject` in the agent's cwd. `author` may be another Ranger
+(a latest recorded answer is injected as claims to verify — never
+truth), a bare string, or `None`. Reply contract is frozen and strictly
+validated: exactly ONE `VERDICT: APPROVE|REJECT|REQUEST_CHANGES` line,
+plus non-empty `FINDINGS:` and `CHANGES:` sections (both may span
+multiple lines). Zero, conflicting, invalid, or incomplete replies raise
+`RangerError` — review never guesses. Returns
+`{"passed": bool, "verdict": str, "findings": str, "changes": str}` —
+`passed` is True only on APPROVE. The `Result` is also a dict, so both
+`verdict.passed` and `verdict["passed"]` work.
+
+## Backends (harness adapters)
+
+`Ranger(backend="codex")` drives a different headless harness with the
+identical public API. All harness-specific translation — CLI flags, output
+schemas, sandbox semantics — lives in one adapter class per backend; the
+command contracts, context memory and loops are untouched (paradigm law 7:
+the harness is a replaceable data plane).
+
+Capability map:
+
+| Setting | opencode | codex |
+|---|---|---|
+| `model` | `--model` (package default if unset) | `-m`; unset → codex config.toml default |
+| `cwd` | subprocess cwd + `PWD` env fix | native `-C` flag |
+| `auto` | `--auto` | `--approve-for-me` (workspace-write); `auto=False` → `-s read-only` (exec cannot be interactive) |
+| `mode` | `--agent <name>` | not supported — `RangerError` if set |
+| `title` | `--title` | not supported — `RangerError` if set |
+| `effort` | `"high"` → `--thinking`; prompt directive | `-c model_reasoning_effort="low|high"` |
+| skills: files/dirs | native `--file` attachment | inlined into the prompt (codex has no attachment flag) |
+| `stats` | wall + model seconds, parts | wall, parts **and real token usage** (`input_tokens`, `cached_input_tokens`, `output_tokens`) |
+| `gate()` | harness-free — plain subprocess on every backend | same |
+
+codex runs always capture in JSON (its stream is JSONL; ranger parses
+`agent_message` items). opencode captures plain text unless `stats=True`.
+
+### Adding your own harness
+
+```python
+import rangers
+
+class MyHarness(rangers._Backend):
+    name = "mine"
+    install_hint = "install it from https://example.com"
+
+    def build_cmd(self, o, full_prompt, skill_files):
+        # o = resolved run options; return (argv, possibly-rewritten prompt)
+        return ["mycli", "--run", full_prompt], full_prompt
+
+    def parse_output(self, stdout, want_stats):
+        # return (answer_text, telemetry_dict_or_None)
+        return stdout.strip(), None
+
+rangers.register_backend("mine", MyHarness)
+agent = rangers.Ranger(backend="mine")
+```
+
+`build_cmd` decides flags and may inline skills; `parse_output` converts
+the harness stream into the answer plus optional telemetry merged into
+`agent.last`. Implement `list_models(match)` too if the CLI can enumerate
+models. Custom registrations live in-process only.
+
+## Live progress UI
+
+When `stderr` is a TTY and `pretty=True` (default), each command draws one
+morphing opencode-wizard-style line — spinner + elapsed clock while running
+(`⠹ search · TODO items in this repo · 00:03`), settling as
+`✓ search · 00:07 · <first line of the answer>` or `✗ … · <error>` on
+failure. Output is **stderr-only**: returned strings and your stdout stay
+byte-clean. Auto-off in pipes/tests; `NO_COLOR` strips colors; `pretty=False`
+silences.
+
+## Logging
+
+Ranger logs through the standard-library logger named `ranger`. The library
+does not configure handlers; configure logging in the application that uses
+Ranger. At `DEBUG`, ranger records command start and finish events; finish
+records include the command duration. At `INFO`, loop operations record each
+iteration.
+
+## Timeouts & cancellation — what is actually guaranteed
+
+When a run exceeds `timeout`, ranger kills the harness CLI process and
+raises `RangerError`. Honesty about the boundary:
+
+- The CLI is spawned in its **own process group**, so its immediate
+  children can be identified and torn down by the OS.
+- `gate()` commands run in their **own process group**: a timeout returns a
+  falsy result with `code=None` and a timeout reason in `output`, while an
+  interrupt re-raises; either kills the whole group — no orphaned pipeline
+  keeps running.
+- The harness CLIs run in their own process group too, but they are not
+  always the whole story: opencode executes through a background
+  **service**, codex through local subprocesses. A stop cancels the CLI
+  client; work already queued inside the harness may still complete on
+  its side. ranger cannot cancel what the harness does not expose a
+  cancellation handle for.
+
+If you need hard cancellation, run long goals with a small `timeout` in a
+sandbox/throwaway directory, or verify outcomes mechanically afterwards
+(that is what `check` and `gate` are for).
+
+### Ctrl+C / kernel interrupt
+
+Interrupting (`KeyboardInterrupt`) stops the Python call immediately; the
+CLI client process is killed and the live progress UI prints an honest
+`✗ … interrupted by user` line and retires its spinner on **every** exit
+path (success, error, interrupt) — a cancelled call never leaves a
+ticking progress thread behind (the classic wedged-notebook symptom).
+The remote-harness caveat above still applies: grandchildren already spawned may outlive the interrupt —
+`pkill -f "opencode run"` (or `codex exec`) cleans up strays.
+
+## Errors
+
+All Ranger-specific exceptions derive from `RangerError`:
+
+| Exception | Meaning |
+|---|---|
+| `RangerError` | A Ranger operation failed. |
+| `RangerTimeout` | A harness operation exceeded its timeout. |
+| `RangerHarnessError` | The harness CLI was unavailable or failed unexpectedly. |
+
+| Situation | Raised |
+|---|---|
+| harness CLI not on PATH | `RangerHarnessError("<backend> CLI not found…")` |
+| agent `cwd` does not exist | `RangerError` |
+| harness process could not be spawned (permissions, ENOEXEC, ...) | `RangerHarnessError` with cause |
+| run exits non-zero (bad model, harness error) | `RangerHarnessError` with stderr |
+| run exceeds `timeout` | `RangerTimeout("… timed out …")` |
+| `write()` target is missing **or not a regular file** after the run | `RangerError` |
+| `check()` unparseable, unconfident or contradictory verdict | `RangerError` |
+| unknown per-call keyword | `TypeError` |
+| unknown `with_config` key | `TypeError` |
+| invalid `effort` | `ValueError` (constructor), `TypeError` (per-call) |
+| invalid `backend` | `ValueError` |
+| skills directory with no markdown | `RangerError` |
+
+## Prompt contracts, for the curious
+
+Each command wraps your input in a frozen prompt the agent must honor:
+
+- `summarize`: read `{absolute path}`, reply summary only.
+- `write`: write the file at `{path}`, reply with the path only.
+- `do`: accomplish `{goal}` with tools, report what changed.
+- `search`: grep for `{goal}`, reply `file:line` report, **no code changes**.
+- `check`: decide TRUE/FALSE for `{condition}`, must verify, answer a standalone YES/NO line.
+
+All prompts travel after an option terminator (`--`), so task text can never
+be parsed as CLI flags.
+
+These templates are what the unit tests pin — changing a command's prompt
+contract is a breaking change, visible in review.
