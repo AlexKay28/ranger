@@ -6,6 +6,14 @@ async methods, and independent backend registry. Use one API consistently
 within a workflow. The two Ranger classes have different gate return types
 and are not interchangeable. This preview ships in rangers 0.13.0 and later.
 
+## Discover the API locally
+
+From the checkout run `python -m rangers` for help. The [programmable
+skill](../rangers/SKILL.md) is bundled as package data in builds from this
+source. Use `python -m rangers skill` to read it, `python -m rangers api --json`
+for installed signatures and `python -m rangers demo --source` to obtain
+a complete offline example. The PyPI 0.13.0 wheel lacks these commands.
+
 ## Agent systems, goals and telemetry
 
 Use a powerful model or an engineer to develop a procedure. Save that
@@ -39,6 +47,99 @@ current directory. Set `WORKER_MODEL` to an available model ID. Dollar
 values illustrate admission policy. Choose limits appropriate to your
 provider. The log path is relative to the Python host. Keep it outside
 the worker's write access when record integrity matters.
+
+### Portable agents and persistent goals
+
+Run `python -m rangers.recipes.workflow` for a complete offline example.
+Use `rangers examples workflow` to print its standalone source.
+
+```python
+from rangers import Agent, AgentBundle, Budget, Goal, Harness, Job, Workflow, discover_backends
+
+bundle = AgentBundle(Agent("designer", system="Preserve the tests."),
+                     skills={"Currency": "Use integer cents."})
+bundle.save("worker.json")
+Goal("Write a total in cents", ["grep -qx 375 total"]).save("total.json")
+```
+
+- `rangers.AgentBundle(agent, skills)` stores a named backend, settings and
+  Markdown text. Read files yourself with `Path.read_text()` when needed.
+  Keep credentials out of instructions. Bind the local working directory and
+  any scripted backend after loading. Skills are appended to the system text
+  in insertion order. The worker receives that text in its prompt.
+- `rangers.Goal.save(path)` and `rangers.Goal.load(path)` persist the objective
+  and checks. Both kinds of document use versioned JSON and exclusive creation.
+  Loading runs no commands. Review documents before use and store trusted
+  checks outside worker write access. Running a goal executes its shell commands.
+- `rangers.discover_backends(require_cost=False, effort=None)` inspects PATH
+  and registered adapters. Use `require_cost=True` to select adapters that
+  parse reported USD when present. Use `effort="low"` or `"high"` to require
+  an explicit CLI setting. Check `available` separately. Custom adapters can
+  declare class attributes `executable`, `reports_cost` and `cli_efforts`.
+  Missing executable metadata yields unknown availability. Discovery makes
+  no claims about installed versions, authentication or model access.
+
+### Dependent jobs
+
+In a fresh session with the same workspace, load the reviewed files and
+configure two workers. This example only prepares and inspects a workflow.
+
+```python
+from rangers import AgentBundle, Budget, Goal, Harness, Job, Workflow
+
+template = AgentBundle.load("worker.json")
+writer = template.bind(model="writer", cwd=".")
+reviewer = template.bind(model="reviewer", cwd=".")
+method = Harness(budget=Budget(max_attempts=2, max_seconds=60))
+publish = Goal("Make a receipt from total", ["grep -qx 'Total 375 cents' receipt"])
+workflow = Workflow(
+    Job("calculate", writer, method, Goal.load("total.json")),
+    Job("publish", reviewer, method, publish, depends_on=["calculate"]),
+)
+print(workflow.preflight())
+```
+
+`rangers.Job(name, agent, harness, goal, depends_on=())` connects one worker
+to a verified objective. Pass artifacts via explicit files in a shared workspace.
+`rangers.Workflow(*jobs)` rejects missing dependencies, cycles and duplicate
+names. It runs jobs sequentially in dependency order. A failed result blocks
+descendants while independent branches continue. Backend exceptions propagate.
+
+After configuring real model IDs, use `report = workflow.run(log_path="runs.jsonl")`.
+Inspect `report.runs` for job results, `report.blocked` for skipped jobs and
+`report.checks` for the final verification of successful jobs. The log gets
+one metrics record per dispatched job. Final verification repeats goal and
+final checks with zero worker attempts and a separate timeout per job.
+Use repeatable checks. Later edits can invalidate an earlier success.
+Check `report.achieved` and `report.cost_usd` together. Unknown charges
+propagate to the total. Inspect each run's metrics for cost provenance.
+
+Each invocation gives every job a fresh budget. Reopening a saved goal
+rechecks current files and skips already satisfied work where the initial
+gates pass. It does not restore chat history, in-flight actions or prior spending.
+
+### Compare workers before a run
+
+Use `pipeline.preflight(worker, goal)` before `pipeline.run(worker, goal)`.
+For a harness with explicit steps you can omit the goal. The report is a
+JSON-compatible dictionary. It runs no commands and consumes no scripted
+responses. Try `python -m rangers.recipes.preflight` offline.
+
+- Compare `plan_hash` with the other worker and later with `run.metrics.plan_hash`.
+  It identifies the bound plan. Worker settings and workspace contents are separate.
+- `system_delivery` and `effort_delivery` describe how Ranger sends instructions.
+  An empty effort list leaves the backend default in effect. A prompt cannot
+  enforce permissions. Verification runs in the host shell.
+- `cost_priority` lists possible accounting sources in order. Check actual
+  `run.metrics.cost_source` after execution. Missing prices can leave costs unknown.
+- `first_call_blocked_by` lists attempt or cost limits preventing a worker call.
+  An initial check can still pass. With a cost cap, `reservation_usd` is the larger
+  of the per-call reserve and the worker's fixed estimate. Actual charges can differ.
+- Review `warnings` for unknown adapters or absent cost data. This static report
+  leaves CLI availability, authentication and model support unchecked.
+
+The idea of making adapter differences visible comes from
+[Yoke's capability reports](https://github.com/AlmanacCode/Yoke#no-pretending).
 
 ### Contracts
 
@@ -118,7 +219,7 @@ apply per run. Designer calls inside your callback are outside those budgets
 and should be accounted separately. Only trusted Python code should generate
 commands. Restrict model suggestions to reviewed strategy text.
 
-Run [the offline transfer experiment](../examples/harness_transfer.py) with
+Run [the offline transfer experiment](../rangers/recipes/harness_transfer.py) with
 `python3 -m examples.harness_transfer`. The two model labels and prices
 are synthetic. Measure real savings with repeated live runs on representative
 tasks before adopting a configuration.
@@ -803,3 +904,28 @@ be parsed as CLI flags.
 
 These templates are what the unit tests pin — changing a command's prompt
 contract is a breaking change, visible in review.
+
+## Offline onboarding
+
+Install this checkout with `python -m pip install .` to use `rangers`.
+Use `python -m rangers` to select a specific Python environment.
+
+| Command | What it does |
+| --- | --- |
+| `rangers doctor --json` | Checks for grep and reports optional backend executables on PATH. Add `--backend codex` or `--backend opencode` to require one. Exit 1 means a required tool is missing. Authentication stays unchecked. |
+| `rangers init my-task` | Creates a new directory with editable Python, tests, agent instructions and a version pin. Run `python main.py` and `python -m unittest -v` inside it. |
+| `rangers examples --json` | Lists bundled example names. Supply a name to print standalone source. |
+| `rangers demo --trace run.json` | Saves a complete scripted run to a new file. Treat traces as private because they can contain model inputs and outputs. |
+| `rangers explain run.json --json` | Validates and replays the recorded plan and events without executing commands. For metrics JSONL it summarizes the last record without replay. A successful command means the report was readable. Check `achieved` separately. |
+| `rangers learn` | Asks you to predict the result of changing a budget and grades against real offline runs. |
+
+For a noninteractive exercise, read `rangers learn --json`, inspect
+`rangers demo --source`, then submit a prediction. Try this deliberately
+incorrect prediction to get a hint and exit code 1.
+
+```bash
+rangers learn --json --answers '{"accepted":false,"attempts":2,"gates":2}'
+```
+
+When adapting the starter, preserve a case where a confident worker fails
+verification. Keep that test running offline while changing models or prompts.

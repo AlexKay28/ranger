@@ -202,6 +202,18 @@ class Harness:
             raise ValueError("Cost admission requires Harness.run()")
         return HarnessState(self, live=True)
 
+    def preflight(self, agent: Agent, goal: Goal | None = None) -> dict:
+        """Preview adapter behavior, accounting and first-call limits offline.
+
+        Uses the same bound plan and cost admission as run(). No gates, worker
+        calls or authentication probes. Initial checks may pass without a call.
+        """
+        if not isinstance(agent, Agent):
+            raise TypeError("preflight requires an Agent")
+        bound = self.for_goal(goal) if goal is not None else self
+        bound._require_plan()
+        return Meter(agent._worker(), agent, bound.plan(), "").preflight()
+
     def run(self, agent: _Worker | Agent, goal: Goal | None = None, *,
             log_path: str | Path | None = None,
             after_first_goal: Callable[[], object] | None = None) -> Result:

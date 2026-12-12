@@ -1,7 +1,7 @@
 # How to build a Ranger harness
 
 **Model transfer experiment** — run `python3 -m examples.harness_transfer`
-from the checkout. [The example](../examples/harness_transfer.py) simulates
+from the checkout. [The example](../rangers/recipes/harness_transfer.py) simulates
 a designer improving a worker's method from development failures. A separate
 verifier checks the selected worker on unseen input. Prices and responses
 are fixtures. See [agent and cost accounting](../docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
@@ -97,7 +97,7 @@ and `result.events[-1]`. A backend exception needs separate handling.
   end with a zero budget. This final step can reject the tree without editing it.
 
 For a declarative acceptance pass, supply `final_checks=["python -m pytest -q"]`
-to `Harness`. [regression_guard.py](../examples/regression_guard.py) shows a
+to `Harness`. [regression_guard.py](../rangers/recipes/regression_guard.py) shows a
 later edit undoing a previously passing check.
 
 Try [programmable_harness.py](../examples/programmable_harness.py) to compare

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import shutil
 import subprocess
 from collections import deque
 from pathlib import Path
@@ -30,6 +31,30 @@ def register_backend(name: str, adapter_cls: type) -> None:
 def backends() -> list[str]:
     """Names of all registered harness backends, sorted."""
     return sorted(_BACKEND_CLASSES)
+
+
+def discover_backends(*, require_cost: bool = False, effort: str | None = None) -> dict:
+    """Inspect registered CLI adapters on PATH without starting processes.
+
+    Filter for adapter-reported USD or an explicit CLI effort flag. Unknown
+    custom capabilities stay unknown. Authentication and models are unchecked.
+    """
+    if effort not in (None, "low", "high"):
+        raise ValueError("effort must be low or high for an explicit CLI flag")
+    reports = {}
+    for name in backends():
+        adapter = _BACKEND_CLASSES[name]
+        executable = getattr(adapter, "executable", None)
+        reports_cost = getattr(adapter, "reports_cost", None)
+        efforts = getattr(adapter, "cli_efforts", ())
+        if require_cost and reports_cost is not True:
+            continue
+        if effort and effort not in efforts:
+            continue
+        reports[name] = dict(executable=executable, reports_cost=reports_cost,
+                             cli_efforts=list(efforts),
+                             available=bool(shutil.which(executable)) if executable else None)
+    return reports
 
 
 class _Backend:
@@ -116,6 +141,9 @@ def _sum_usage(parts, key):
 
 class _OpenCodeBackend(_Backend):
     name = "opencode"
+    executable = name
+    reports_cost = True
+    cli_efforts = ("high",)
     install_hint = "install it from https://opencode.ai"
 
     def build_cmd(self, o, full_prompt, skill_files):
@@ -212,6 +240,9 @@ class _OpenCodeBackend(_Backend):
 
 class _CodexBackend(_Backend):
     name = "codex"
+    executable = name
+    reports_cost = False
+    cli_efforts = ("low", "high")
     install_hint = "install it from https://github.com/openai/codex"
     native_file_skills = False  # markdown skills are inlined into prompts
 

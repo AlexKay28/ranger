@@ -1,12 +1,20 @@
 # Ranger examples
 
 **Model transfer experiment** — run `python3 -m examples.harness_transfer`
-from the checkout. [The example](../examples/harness_transfer.py) simulates
+from the checkout. [The example](../rangers/recipes/harness_transfer.py) simulates
 a designer improving a worker's method from development failures. A separate
 verifier checks the selected worker on unseen input. Prices and responses
 are fixtures. See [agent and cost accounting](../docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
 
+**Portable workflow** — run `python3 -m examples.portable_workflow`.
+[The source](../rangers/recipes/workflow.py) shows how two dependent
+workers reuse an agent bundle and verify saved work in a second session.
+
 ## Start here
+
+For a single standalone script run `python3 -m rangers demo --source` from
+the checkout. Run it immediately with `python3 -m rangers demo`. The
+[agent skill](../rangers/SKILL.md) explains how to adapt it.
 
 From the repository root, run these modules in order. All four run offline
 by default. The first three use the same invoice so you can change one
@@ -30,7 +38,7 @@ fixtures. The approval example also accepts an interactive flag.
 | Module | Experiment |
 |---|---|
 | [repair_repository](repair_repository.py) | Repair a small Python project, then catch a regression with a broader test. |
-| [regression_guard](regression_guard.py) | See a final check reject a broken configuration. |
+| [regression_guard](../rangers/recipes/regression_guard.py) | See a final check reject a broken configuration. |
 | [budget_controller](budget_controller.py) | Cap attempts and time, then simulate a fixed-price spending limit using a versioned trace. |
 | [resume_after_failure](resume_after_failure.py) | Restore progress after a completed goal without executing it twice. |
 | [approval_queue --interactive](approval_queue.py) | Allow or deny one proposed action on the terminal. |

@@ -1,11 +1,15 @@
 ---
 name: ranger
-description: Use the ranger Python library to drive headless coding agents from ordinary Python. Load BEFORE writing a Ranger loop, agent-backed repair or review workflow, multi-agent composition, custom backend, or tests around ranger. Triggers - ranger, rangers, Ranger(), agent-as-a-library, headless coding agent in Python, ask/do/check/until/refine_with, coding-agent loop, агент как библиотека, цикл агента на Python, ранжер. Do NOT use for a hosted agent runtime, background task queue, or streaming chat server - ranger intentionally has none; Python owns the loop.
+description: Use the singular ranger Python API for existing Ranger workflows, callable gates, until, asynchronous operations, board collaboration, safety rails, and run logs. For the programmable rangers API with Agent, Goal, Budget, evaluate or optimize, use the rangers skill.
 ---
 
 # ranger — agent-as-a-library
 
-`rangers` is the PyPI distribution; the import is `ranger`:
+The PyPI distribution `rangers` ships two APIs. Check the project's imports.
+Use [the programmable skill](rangers/SKILL.md) for `import rangers`, command
+steps, `Agent`, `Goal`, budgets, telemetry and harness evaluation. This guide
+covers `import ranger`, which uses callable steps and boolean gates. Keep
+each workflow on one API.
 
 ```python
 # shell: pip install rangers

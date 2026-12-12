@@ -7,9 +7,9 @@ models, and compare the cost of independently verified outcomes.
 **Design with a powerful model. Test whether a lighter one can do the work.**
 Run `python3 -m examples.harness_transfer` from this checkout for a fully
 offline experiment with scripted workers, synthetic prices and a held-out
-task. [Build an agent system and measure its results](https://github.com/AlexKay28/ranger/blob/v0.13.0/docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
+task. [Build an agent system and measure its results](https://github.com/AlexKay28/ranger/blob/v0.14.0/docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
 
-**Programmable harness preview** · [Methodology](https://github.com/AlexKay28/ranger/blob/v0.13.0/docs/METHODOLOGY.md) · [API](https://github.com/AlexKay28/ranger/blob/v0.13.0/docs/PROGRAMMABLE.md) · [Offline examples](https://github.com/AlexKay28/ranger/blob/v0.13.0/examples/PROGRAMMABLE.md)
+**Programmable harness preview** · [Methodology](https://github.com/AlexKay28/ranger/blob/v0.14.0/docs/METHODOLOGY.md) · [API](https://github.com/AlexKay28/ranger/blob/v0.14.0/docs/PROGRAMMABLE.md) · [Offline examples](https://github.com/AlexKay28/ranger/blob/v0.14.0/examples/PROGRAMMABLE.md)
 
 From this checkout, try `python3 -m examples.compare_harnesses`. Use
 `import rangers` for command-based steps, final checks, replay, and evaluation.
@@ -29,8 +29,57 @@ check → repeat maps 1:1 onto expression, statement and condition. See
 [docs/PARADIGM.md](docs/PARADIGM.md) for the seven laws every feature is
 reviewed against.
 
-AI coding agents: start with [SKILL.md](SKILL.md) for the library's safe
-workflow, contracts, and repository contribution rules.
+### Run a workflow across sessions
+
+Try `python3 -m rangers.recipes.workflow` offline. Two workers calculate an
+invoice and produce a receipt. A fresh session reloads the same bundle and
+goal, verifies the files and spends zero worker calls.
+[Portable agents and dependent jobs](https://github.com/AlexKay28/ranger/blob/v0.14.0/docs/PROGRAMMABLE.md#portable-agents-and-persistent-goals)
+
+### Give your coding agent a working example
+
+For `import rangers`, point the agent to [the programmable skill](https://github.com/AlexKay28/ranger/blob/v0.14.0/rangers/SKILL.md).
+For existing `import ranger` projects, use [the singular skill](https://github.com/AlexKay28/ranger/blob/v0.14.0/SKILL.md).
+With rangers 0.14.0 or later, try these commands without credentials.
+
+```bash
+python3 -m rangers skill
+python3 -m rangers demo
+python3 -m rangers demo --source
+python3 -m rangers api Harness.run
+python3 -m rangers api --json
+```
+
+Install or upgrade with `python3 -m pip install --upgrade rangers`.
+The installed `rangers` command also works as `python3 -m rangers`.
+
+```bash
+rangers doctor
+rangers init my-harness
+(cd my-harness && python3 main.py && python3 -m unittest -v)
+rangers examples --json
+rangers examples preflight
+rangers examples harness_transfer
+rangers demo --trace run.json
+rangers explain run.json --json
+rangers learn
+```
+
+All of these work offline. See [the agent index](https://github.com/AlexKay28/ranger/blob/v0.14.0/llms.txt) and
+[CLI guide](https://github.com/AlexKay28/ranger/blob/v0.14.0/docs/PROGRAMMABLE.md#offline-onboarding) for machine-readable options.
+
+To add the programmable skill to a project that uses a `.agents/skills`
+directory, run `python3 -m rangers skill --install .agents/skills` from that
+project with this build installed. It creates `rangers/SKILL.md` under the
+chosen directory and refuses to replace different instructions. Installation
+is optional. For other tools, give the agent this prompt.
+
+> Read the output of `python -m rangers skill`. Start from
+> `python -m rangers demo --source`, adapt the checks to my task, and
+> exercise success and exhaustion offline before using a live model.
+
+The 0.13.0 PyPI wheel predates these commands. On that version, give the
+agent the linked skill and use Python's `inspect.signature` to check the API.
 
 **Documentation map:** [PARADIGM.md](docs/PARADIGM.md) (the seven
 design laws) · [ARCHITECTURE.md](docs/ARCHITECTURE.md) (codebase tour +

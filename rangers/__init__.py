@@ -38,7 +38,9 @@ from pathlib import Path
 from ranger import __version__
 
 from .adapters import _BACKEND_CLASSES, _Backend, ScriptedBackend, backends, register_backend
+from .adapters import discover_backends
 from .agent import Ranger
+from .bundle import AgentBundle
 from .config import DEFAULT_MODEL
 from .evaluation import evaluate, optimize
 from .experiment import Agent, Budget, Goal, Pricing
@@ -47,13 +49,15 @@ from .process import _descendants, _run_contained
 from .results import (Result, RangerError, RangerHarnessError, RangerProtocolError,
                       RangerTimeout, _GateResult)
 from .terminal import _Spinner
+from .workflow import Job, Workflow
 
 __all__ = ["Ranger", "Result", "RangerError", "RangerTimeout", "RangerHarnessError",
            "DEFAULT_MODEL", "register_backend", "backends", "default", "ask", "do",
            "check", "gate", "items", "choose", "write", "search",
            "summarize", "goal", "loop", "Harness", "Step",
            "ScriptedBackend", "RangerProtocolError", "evaluate",
-           "Agent", "Budget", "Goal", "Pricing", "optimize"]
+           "Agent", "Budget", "Goal", "Pricing", "optimize",
+           "AgentBundle", "Job", "Workflow", "discover_backends"]
 
 # The module-level verbs make the common one-agent script case read like
 # ordinary Python. Assign `rangers.default` to a configured Ranger to replace it.

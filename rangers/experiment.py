@@ -11,8 +11,23 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Iterable
 
-from .adapters import ScriptedBackend
+from .adapters import ScriptedBackend, _BACKEND_CLASSES
 from .results import Result
+
+
+def _save(path, kind, data):
+    text = json.dumps({"schema": f"rangers.{kind}.v1", **data}, indent=2,
+                      ensure_ascii=False, allow_nan=False)
+    with Path(path).open("x", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+
+
+def _load(path, kind, fields):
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or data.pop("schema", None) != f"rangers.{kind}.v1"
+            or data.keys() != fields):
+        raise ValueError(f"Invalid {kind} document")
+    return data
 
 
 def _amount(value, label, *, positive=False):
@@ -59,6 +74,18 @@ class Goal:
         if not checks or any(not isinstance(c, str) or not c.strip() for c in checks):
             raise ValueError("Goal needs nonempty acceptance checks")
         object.__setattr__(self, "checks", checks)
+
+    def save(self, path: str | Path) -> None:
+        """Save the goal and its commands to a new versioned JSON file."""
+        _save(path, "goal", {"description": self.description, "checks": self.checks})
+
+    @classmethod
+    def load(cls, path: str | Path) -> Goal:
+        """Read a goal without running checks. Review commands before running."""
+        data = _load(path, "goal", {"description", "checks"})
+        if not isinstance(data["checks"], list):
+            raise ValueError("Expected a list of goal checks")
+        return cls(**data)
 
 
 @dataclass(frozen=True)
@@ -150,14 +177,56 @@ class Meter:
             "system_hash": fingerprint(definition.system) if definition else None,
         }
 
-    def permits(self):
-        cap = self.plan.get("max_cost")
-        if cap is None:
-            return True
+    def reservation(self):
+        if "max_cost" not in self.plan:
+            return None
         reserve = Decimal(str(self.plan["max_call_cost"]))
         if self.definition and self.definition.estimated_call_usd is not None:
             reserve = max(reserve, Decimal(str(self.definition.estimated_call_usd)))
-        return self.spent + reserve <= Decimal(str(cap))
+        return reserve
+
+    def permits(self):
+        reserve = self.reservation()
+        return reserve is None or self.spent + reserve <= Decimal(str(self.plan["max_cost"]))
+
+    def preflight(self):
+        """Describe adapter behavior and initial admission without dispatching."""
+        agent = self.definition
+        adapter = _BACKEND_CLASSES.get(agent.backend) if not self.scripted else None
+        costs = []
+        warnings = []
+        if getattr(adapter, "reports_cost", None) is True:
+            costs.append("reported_if_available")
+        elif not self.scripted and getattr(adapter, "reports_cost", None) is None:
+            costs.append("adapter_unknown")
+            warnings.append("Check the custom adapter's usage and effort support.")
+        if agent.pricing and not self.scripted:
+            costs.append("pricing_if_usage_available")
+        if agent.estimated_call_usd is not None:
+            costs.append("estimated_call_usd")
+        else:
+            costs.append("offline" if self.scripted else "unavailable")
+        if costs == ["unavailable"]:
+            warnings.append("Configure Pricing or estimated_call_usd to compare USD costs.")
+
+        effort = []
+        if agent.effort != "medium":
+            effort.append("prompt")
+            if agent.effort in getattr(adapter, "cli_efforts", ()):
+                effort.append("cli")
+        reserve = self.reservation()
+        blocked = []
+        if not self.plan["max_attempts"]:
+            blocked.append("max_attempts")
+        if not self.permits():
+            blocked.append("max_cost")
+        return dict(agent=self.identity, plan_hash=fingerprint(self.plan),
+                    system_delivery="prompt" if agent.system else None,
+                    effort_delivery=effort, verification="host_shell",
+                    cost_priority=costs, max_attempts=self.plan["max_attempts"],
+                    max_cost=self.plan.get("max_cost"),
+                    reservation_usd=float(reserve) if reserve is not None else None,
+                    first_call_blocked_by=blocked, warnings=warnings)
 
     def observe(self, request, elapsed, last, code=None, error=None):
         row = dict(step=request["step"], kind=request["kind"], attempt=request["attempt"],
