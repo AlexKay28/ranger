@@ -108,6 +108,12 @@ class CommandsMixin:
     def with_config(self, **overrides) -> "Ranger":
         """Return a copy of this Ranger with run settings overridden.
 
+        Model resolution follows the copy's SELECTED backend (issue
+        #94): `with_config(backend="codex")` inherits the codex-side
+        default (None — codex picks its own), never opencode's baked
+        one, and `with_config(model=None)` clears an earlier explicit
+        choice back to the selected backend's own default.
+
         Useful for keeping configured variants side by side:
 
             smart = Ranger(model="openrouter/anthropic/claude-sonnet-4.5")
@@ -126,10 +132,18 @@ class CommandsMixin:
         clone.last = dict(self.last)
         clone._costs = dict(self._costs)
         clone.snapshot_log = list(self.snapshot_log)
+        # a list/tuple rail copies even when EMPTY: the old truthiness
+        # test (`list(v) if v else v`) kept the identity for falsy
+        # values, so an empty allow/deny/env_deny list was SHARED and
+        # mutations after the clone leaked into it (issue #94)
         for key in ("allow", "deny", "env_deny"):
-            setattr(clone, key, list(getattr(self, key)) if getattr(self, key)
-                    else getattr(self, key))
-        clone.env = dict(self.env) if self.env else self.env
+            val = getattr(self, key)
+            setattr(clone, key,
+                    list(val) if isinstance(val, (list, tuple)) else val)
+        # same law for env: an empty dict is falsy too, so it also
+        # kept its identity — post-clone mutations leaked both ways
+        clone.env = (dict(self.env) if isinstance(self.env, dict)
+                     else self.env)
         clone.skills = (list(self.skills)
                         if isinstance(self.skills, (list, tuple)) else self.skills)
         for key, value in overrides.items():
@@ -899,6 +913,8 @@ class CommandsMixin:
         conditions in your loops. The command runs in its own process
         group: a timeout (returns False) or an interrupt (re-raises)
         kills the whole group — no orphaned pipeline keeps running.
+        An invalid `timeout` (not a number, or <= 0) raises ValueError
+        BEFORE any gate process is spawned.
         The output tail of the last gate is kept in `self._gate_last`
         (or None) for until()'s evidence dict.
 

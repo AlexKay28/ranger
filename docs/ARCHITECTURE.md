@@ -148,7 +148,7 @@ ranger/
 
 ## Quality posture
 
-- 819 tests <!-- tests:819 -->, well under the enforced 60-second suite
+- 838 tests <!-- tests:838 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before
