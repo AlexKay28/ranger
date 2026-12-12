@@ -7,9 +7,9 @@ models, and compare the cost of independently verified outcomes.
 **Design with a powerful model. Test whether a lighter one can do the work.**
 Run `python3 -m examples.harness_transfer` from this checkout for a fully
 offline experiment with scripted workers, synthetic prices and a held-out
-task. [Build an agent system and measure its results](docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
+task. [Build an agent system and measure its results](https://github.com/AlexKay28/ranger/blob/v0.13.0/docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
 
-**Programmable harness preview** · [Methodology](docs/METHODOLOGY.md) · [API](docs/PROGRAMMABLE.md) · [Offline examples](examples/PROGRAMMABLE.md)
+**Programmable harness preview** · [Methodology](https://github.com/AlexKay28/ranger/blob/v0.13.0/docs/METHODOLOGY.md) · [API](https://github.com/AlexKay28/ranger/blob/v0.13.0/docs/PROGRAMMABLE.md) · [Offline examples](https://github.com/AlexKay28/ranger/blob/v0.13.0/examples/PROGRAMMABLE.md)
 
 From this checkout, try `python3 -m examples.compare_harnesses`. Use
 `import rangers` for command-based steps, final checks, replay, and evaluation.

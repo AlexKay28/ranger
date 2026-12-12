@@ -4,7 +4,7 @@ Use `import rangers` for this API. Both packages ship in the same distribution.
 The existing [ranger API](API.md) retains its callable gates, session controls,
 async methods, and independent backend registry. Use one API consistently
 within a workflow. The two Ranger classes have different gate return types
-and are not interchangeable. This preview is available from the source checkout.
+and are not interchangeable. This preview ships in rangers 0.13.0 and later.
 
 ## Agent systems, goals and telemetry
 
