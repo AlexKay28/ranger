@@ -57,6 +57,7 @@ Ranger is composed from six single-purpose mixins plus a slim core —
 | `ranger/_board.py` | Opt-in shared board (issue #68): a plain, visible `Board` whose rows post at the run-completion seam (one `{name, ts, label, text}` per COMPLETED ask/do/edit/write — errored/interrupted runs and pure labels never post) and read back into composed prompts of ATTACHED agents only, latest-first within `board_budget` chars, framed with the debate's NOT-verified header; `_PURE_LABELS` never read it, and no board means byte-identical compositions |
 | `ranger/_runlog.py` | Opt-in `run_log` audit trail (issue #18): one honest JSONL record per completed run (sync and async twins) and gate evaluation — UTC timestamp, label, backend+model, a prompt DIGEST only (chars + SHA-256 prefix, never the text), `last_gate` when present, error class on failures, per-run `costs_delta`; append-only with fsync, never read back except by the issue-#74 replay guard (its own evidence records). ALSO the record seam (`run_record`/`log_run_ok`/`log_run_error`) plus the #74 digest helpers (`target_digest`, effectful records' envelope/before/after fields) — record machinery lives with its writer. Issue #75: every record chains onto its predecessor via the `prev` field (SHA-256 of the previous row's on-disk line, frozen genesis sentinel first), and `verify_chain` (exported as `ranger.verify_chain`) is the CALLER's tamper-evidence check — reporting the first broken link, never raising, and never called inside the library (law 4). Issue #76: every FINISHED bounded loop (until/resolve/fix, both transports) appends ONE loop-outcome record (`loop_outcome_record`) carrying the caller's declared predicate text + `digest_prefix` digest beside the final verdict — the definition-of-done trail a goalpost-drift audit needs |
 | `ranger/_effect.py` | Issue #74's idempotent-effectful replay machinery (the `_board.py` module pattern): the effect identity the write/edit spec seams register (frozen-prompt + target envelope, honest `None` baseline), the arming gate (policy `idempotent_effectful` + run_log + a non-dry effect payload), the already-applied signal (`_EffectAlreadyApplied`) and its `[ranger already-applied]` report, the per-call bool validator, and the mechanical replay verdict — work landed → honest no-op, target changed mid-retry → loud double-apply refusal, no evidence → today's behavior. The STORE is the run_log: no sidecar file, without a run_log the guard is honestly inert; `do()` has no single target and is documented-unprotected |
+| `ranger/_steps.py` | Issue #92's caller-side step protocol (the `_board.py` module pattern): an immutable frozen-`dataclass` `Step` (name, instruction, zero-arg mechanical `gate`, `max_iter` budget) + `Harness(*steps)` — the validated ordered definition with a JSON-safe `plan()` (ordered steps + `max_goal_calls` = the honest price ceiling) and the run contract: gate FIRST (a green pre-gate passes at ZERO agent calls), red-gate rc/output riding the next goal prompt as UNTRUSTED evidence, one memory-free/`session=None`/`retries=0` goal call per attempt with a gate re-check after each, `max_iter=0` a gate-only check, the first exhausted step marking every downstream step `skipped`, exceptions propagating — the existing `until()` API untouched underneath |
 | `tests/test_ranger.py` | Contract tests: argv shapes, prompt contracts, error paths, backend flag maps |
 | `tests/test_logic.py` | Correctness layer: truth tables — verdict grammar, model precedence, recall budget arithmetic, interaction flow outcomes |
 | `tests/test_docs.py` | Doc-drift gates — CI fails if code grows without docs or examples |
@@ -130,6 +131,7 @@ ranger/
 │   ├── _runlog.py              issue #18 run_log audit trail (issue #75: prev
 │   │                            hash chain + caller-side verify_chain)
 │   ├── _effect.py              issue #74: idempotent_effectful replay guard — mechanical retry verdicts
+│   ├── _steps.py               issue #92: immutable Step + Harness — bounded verification steps
 │   ├── _commands.py            23 command wrappers, async twins, par_map, with_config
 │   ├── _loops.py               until/attempt/resolve/fix (+ _async twins) on one bounded skeleton
 │   ├── _multi.py               review/challenge/second_opinion/refine_with/verify_claims
@@ -140,7 +142,8 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      22 files, 814 tests — fully mocked, ~3.5 s
+├── tests/                      23 files, 871 tests — fully mocked, well under
+│                               the one-minute suite budget
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
@@ -148,7 +151,7 @@ ranger/
 
 ## Quality posture
 
-- 838 tests <!-- tests:838 -->, well under the enforced 60-second suite
+- 871 tests <!-- tests:871 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - Every feature is live-verified against real harnesses before
