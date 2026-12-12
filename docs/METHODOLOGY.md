@@ -1,5 +1,11 @@
 # How to build a Ranger harness
 
+**Model transfer experiment** — run `python3 -m examples.harness_transfer`
+from the checkout. [The example](../examples/harness_transfer.py) simulates
+a designer improving a worker's method from development failures. A separate
+verifier checks the selected worker on unseen input. Prices and responses
+are fixtures. See [agent and cost accounting](../docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
+
 Start with a question you can answer without a model. **What observation
 would convince you that the work is finished?** Write that check first.
 Then give the worker the smallest task that can make it pass.

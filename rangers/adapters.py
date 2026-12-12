@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 from collections import deque
 from pathlib import Path
@@ -101,6 +102,18 @@ def _text(part):
     return part["text"]
 
 
+def _sum_usage(parts, key):
+    values = [part.get(key) for part in parts]
+    if not values:
+        return None
+    if key == "cost":
+        if all(type(v) in (float, int) and math.isfinite(v) and v >= 0 for v in values):
+            return math.fsum(values)
+    elif all(type(v) is int and v >= 0 for v in values):
+        return sum(values)
+    return None
+
+
 class _OpenCodeBackend(_Backend):
     name = "opencode"
     install_hint = "install it from https://opencode.ai"
@@ -129,8 +142,14 @@ class _OpenCodeBackend(_Backend):
         if not want_stats:
             return stdout, None
         parts_text, starts, ends = [], [], []
+        finishes = []
+        tools = set()
         for obj in _events(stdout, self.name):
             part = _object(obj, "part")
+            if part.get("type") == "step-finish":
+                finishes.append(part)
+            if part.get("type") == "tool" and isinstance(part.get("callID"), str):
+                tools.add(part["callID"])
             if part.get("type") == "text":
                 parts_text.append(_text(part))
                 t = _object(part, "time")
@@ -146,6 +165,18 @@ class _OpenCodeBackend(_Backend):
             "parts": len(parts_text),
             "chars": len(answer),
         }
+        tokens = [_object(step, "tokens") for step in finishes]
+        caches = [_object(t, "cache") for t in tokens]
+        reads = _sum_usage(caches, "read")
+        writes = _sum_usage(caches, "write")
+        incoming = _sum_usage(tokens, "input")
+        # Normalize input to include cache reads and writes for both adapters.
+        total_input = None if None in (incoming, reads, writes) else incoming + reads + writes
+        info.update(input_tokens=total_input, cached_input_tokens=reads,
+                    output_tokens=_sum_usage(tokens, "output"),
+                    reasoning_tokens=_sum_usage(tokens, "reasoning"),
+                    cost_usd=_sum_usage(finishes, "cost"),
+                    tool_calls=len(tools) if tools else None)
         return answer, info
 
     def list_models(self, match):
@@ -225,7 +256,8 @@ class _CodexBackend(_Backend):
         return cmd, full_prompt
 
     def parse_output(self, stdout, want_stats):
-        texts, usage = [], None
+        texts, usages = [], []
+        tool_calls = 0
         completed = False
         for obj in _events(stdout, self.name):
             kind = obj.get("type")
@@ -233,9 +265,11 @@ class _CodexBackend(_Backend):
                 item = _object(obj, "item")
                 if item.get("type") == "agent_message":
                     texts.append(_text(item))
+                elif item.get("type") in ("command_execution", "mcp_tool_call", "web_search"):
+                    tool_calls += 1
             elif kind == "turn.completed":
                 completed = True
-                usage = _object(obj, "usage")
+                usages.append(_object(obj, "usage"))
         if not completed or not texts:
             raise RangerProtocolError("codex returned an incomplete turn or no agent message")
         answer = "\n".join(texts)
@@ -246,12 +280,9 @@ class _CodexBackend(_Backend):
             "parts": len(texts),
             "chars": len(answer),
         }
-        if usage:
-            info.update({
-                "input_tokens": usage.get("input_tokens"),
-                "cached_input_tokens": usage.get("cached_input_tokens"),
-                "output_tokens": usage.get("output_tokens"),
-            })
+        info["tool_calls"] = tool_calls if tool_calls else None
+        for key in ("input_tokens", "cached_input_tokens", "output_tokens", "reasoning_tokens"):
+            info[key] = _sum_usage(usages, key)
         return answer, info
 
 

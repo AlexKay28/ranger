@@ -6,6 +6,123 @@ async methods, and independent backend registry. Use one API consistently
 within a workflow. The two Ranger classes have different gate return types
 and are not interchangeable. This preview is available from the source checkout.
 
+## Agent systems, goals and telemetry
+
+Use a powerful model or an engineer to develop a procedure. Save that
+procedure as a versioned Python harness. Then run the same harness with
+different workers and compare their independently verified outcomes.
+The procedure transfers instructions and checks. It does not change model
+weights or guarantee that a lighter worker will succeed.
+
+```python
+import os
+from rangers import Agent, Budget, Goal, Harness
+
+worker = Agent(
+    model=os.environ["WORKER_MODEL"], backend="codex",
+    system="Work only on the parser. Keep tests unchanged.", effort="medium",
+)
+goal = Goal("Handle blank lines without dropping valid rows",
+            checks=["python -m pytest -q tests/test_parser.py", "python -m pytest -q"])
+pipeline = Harness(
+    strategy="Reproduce the failing input, make the smallest fix, then check edge cases.",
+    version="parser-v2",
+    budget=Budget(max_attempts=3, max_seconds=300, max_cost=1.50, max_call_cost=0.50),
+)
+run = pipeline.run(worker, goal, log_path="run-metrics.jsonl")
+print(run.achieved, run.attempts, run.duration, run.cost_usd, run.metrics.cost_source)
+print(run.tokens, run.metrics.recovered_steps)
+```
+
+This example uses real backend credentials, shell permissions and the
+current directory. Set `WORKER_MODEL` to an available model ID. Dollar
+values illustrate admission policy. Choose limits appropriate to your
+provider. The log path is relative to the Python host. Keep it outside
+the worker's write access when record integrity matters.
+
+### Contracts
+
+- `rangers.Agent(model, system="", backend="opencode", effort="medium", cwd=None, timeout=600, auto=True, pricing=None, estimated_call_usd=None)`
+  describes a worker. Ranger creates a fresh stats-enabled instance per
+  run. The system text is a prompt prefix, without privileged provider
+  roles or access enforcement. A supplied scripted backend remains stateful.
+- `rangers.Goal(description, checks)` requires one or more trusted, repeatable
+  shell commands. With a step-free `Harness(budget=...)`, each goal check
+  guides repairs. With explicit steps, the description accompanies every
+  step and goal checks run at the end. Both modes repeat all goal checks
+  after the last edit. A green check only establishes its own assertions.
+- `rangers.Budget(max_attempts=3, max_seconds=None, max_cost=None, max_call_cost=None)`
+  replaces individual harness limits. A USD cap requires a positive
+  per-call reservation. Before each dispatch Ranger checks whether another
+  reservation fits, using the higher of the reservation and any fixed
+  call estimate. A rejection ends the run with `stop_reason="max_cost"`.
+  Reported charges replace reservations. Estimated or unknown charges
+  debit at least the reservation. `budget_debit_usd` is separate from cost.
+  The CLI may spend more than assumed within one call. Ranger flags
+  `over_budget`, prevents more calls and excludes overruns from selection.
+  Provider-enforced spending controls are needed for a hard billing cap.
+  Monetary admission is available through `run()` only.
+- `rangers.Pricing(input, output, cached_input=None)` specifies estimated USD
+  per million tokens. Codex input includes cached reads. OpenCode input
+  counts ordinary input, cache reads and writes, with writes priced at
+  the ordinary rate. Reasoning tokens are tracked separately and never
+  added a second time. Cost priority is backend-reported USD, then a token
+  estimate, then optional `estimated_call_usd`. Unavailable totals are null.
+  An unpriced scripted worker has zero inference cost. A fixed estimate
+  on a scripted worker simulates a price for experiments.
+
+### Run evidence
+
+Use `run.metrics` for JSON export, or pass `log_path` to append one JSON
+line per run. It records run ID, version, effective plan hash, worker
+identity and system hash, latency, success, retries, failed checks,
+recovered steps, tokens, throughput, observed tool and model calls, and
+cost provenance. Each entry in `actions` describes one dispatch. A goal
+can issue several model requests. Unsupported provider counters stay
+null. On execution errors inspect `exc.metrics` and the optional log.
+The compact log excludes prompts, reports and gate output. Treat step
+names, IDs and configuration labels as potentially sensitive.
+
+`run.trace` contains raw events and the bound plan. For a goal-based run
+use `pipeline.for_goal(goal).replay_trace(run.trace)`. Keep traces private.
+Metrics are attached as attributes to preserve the existing result mapping
+and bare-event replay contract. `json.dumps(run)` alone omits those attributes.
+
+### Compare and improve
+
+`rangers.evaluate(harnesses, tasks, repetitions=1, agents=...)` evaluates
+every named Harness × Agent pair. Supply named Agent instances or factories
+taking a new workspace Path and returning an Agent. Use a factory for a
+stateful scripted backend. Task specifications add `checks` to the ordinary
+evaluation format below. The host calls `verify(path)` after the first goal
+and at completion. A pass requires successful harness completion, independent
+verification and no errors. Use a read-only verifier that returns a bool even
+when an expected artifact is missing.
+
+`report.best(min_success_rate=0.98, minimize="cost_per_success", reported_only=False)`
+chooses an eligible configuration, or returns None. Cost per success divides
+**all run costs including failures** by verified successes. Unknown prices
+disqualify a cost ranking. Set `reported_only=True` to exclude estimates and
+simulations. Other objectives are `mean_elapsed_seconds` and `mean_goal_calls`.
+`report.feedback()` returns summaries and difficult cases without prompts or
+exception text. Use `report.runs` for the detailed records.
+
+`rangers.optimize(harnesses, *, agents, tasks, holdout, propose, rounds=1,
+repetitions=1, min_success_rate=1.0, minimize="cost_per_success", reported_only=False)`
+calls `propose(feedback)` for new named harnesses, evaluates additions on
+development tasks, freezes the best eligible pair and runs only that pair
+on the holdout. The report exposes `development`, `selected`, `holdout`
+and `passed`. No winner means no holdout run. A failed holdout never causes
+reselection. Use distinct task names and genuinely unseen inputs. Budgets
+apply per run. Designer calls inside your callback are outside those budgets
+and should be accounted separately. Only trusted Python code should generate
+commands. Restrict model suggestions to reviewed strategy text.
+
+Run [the offline transfer experiment](../examples/harness_transfer.py) with
+`python3 -m examples.harness_transfer`. The two model labels and prices
+are synthetic. Measure real savings with repeated live runs on representative
+tasks before adopting a configuration.
+
 ## Programmable harnesses
 
 `rangers.Step(name, instruction, gate, max_iter=3)` specifies a named task,

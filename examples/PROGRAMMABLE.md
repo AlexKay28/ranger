@@ -1,5 +1,11 @@
 # Ranger examples
 
+**Model transfer experiment** — run `python3 -m examples.harness_transfer`
+from the checkout. [The example](../examples/harness_transfer.py) simulates
+a designer improving a worker's method from development failures. A separate
+verifier checks the selected worker on unseen input. Prices and responses
+are fixtures. See [agent and cost accounting](../docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
+
 ## Start here
 
 From the repository root, run these modules in order. All four run offline

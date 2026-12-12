@@ -732,6 +732,7 @@ class Ranger:
             answer = answer.strip()
             if use_stats and info is not None:
                 info["chars"] = len(answer)
+                info["prompt_chars"] = len(cmd if isinstance(cmd, str) else cmd[-1])
                 self.last = {"label": label, "wall_s": round(time.time() - started, 2), **info}
             _finish_run(spinner, label, started, "✓", "green",
                         _clip(answer.splitlines()[0], 90) if answer else "")

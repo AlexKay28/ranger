@@ -6,11 +6,13 @@ import json
 import logging
 import math
 from collections.abc import Callable, Generator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from pathlib import Path
 from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
+from .experiment import Agent, Budget, Goal, Meter, attach_metrics
 from .results import RangerTimeout, Result
 
 __all__ = ["Harness", "Step"]
@@ -102,8 +104,20 @@ class Harness:
     """Run ordered steps, advancing only after each gate succeeds."""
 
     def __init__(self, *steps: Step, final_checks: Iterable[str] = (),
-                 total_timeout: float | None = None, max_attempts: int | None = None) -> None:
-        if not steps:
+                 total_timeout: float | None = None, max_attempts: int | None = None,
+                 budget: Budget | None = None, strategy: str = "", version: str = "") -> None:
+        if not isinstance(strategy, str) or not isinstance(version, str):
+            raise TypeError("strategy and version must be strings")
+        if budget is not None:
+            if not isinstance(budget, Budget):
+                raise TypeError("budget must be a Budget")
+            if max_attempts is not None or total_timeout is not None:
+                raise ValueError("Use budget or individual limits, not both")
+            max_attempts, total_timeout = budget.max_attempts, budget.max_seconds
+        self._budget = budget
+        self._version = version
+        self._strategy = strategy
+        if not steps and budget is None:
             raise ValueError("Harness requires at least one Step")
         names = set()
         for step in steps:
@@ -141,7 +155,7 @@ class Harness:
 
     def plan(self) -> dict:
         """Describe the ordered steps and budgets without running them."""
-        step_budget = sum(step.max_iter for step in self._steps)
+        step_budget = sum(step.max_iter for step in self._steps) if self._steps else self._max_attempts
         plan = {
             "steps": [
                 {"name": step.name, "instruction": step.instruction,
@@ -155,16 +169,76 @@ class Harness:
             plan["final_checks"] = list(self._final_checks)
         if self._total_timeout is not None:
             plan["total_timeout"] = self._total_timeout
+        if self._budget and self._budget.max_cost is not None:
+            plan.update(max_cost=self._budget.max_cost, max_call_cost=self._budget.max_call_cost)
+        if self._version:
+            plan["version"] = self._version
+        if self._strategy:
+            plan["strategy"] = self._strategy
         return plan
+
+    def for_goal(self, goal: Goal) -> Harness:
+        """Bind a reusable strategy to a task and recheck all acceptance criteria."""
+        if not isinstance(goal, Goal):
+            raise TypeError("goal must be a Goal")
+        steps = [replace(s, instruction=goal.description + "\n\n" + s.instruction)
+                 for s in self._steps]
+        if not steps:
+            steps = [Step(f"accept:{i}", goal.description, command, self._max_attempts)
+                     for i, command in enumerate(goal.checks, 1)]
+        limits = ({"budget": self._budget} if self._budget else
+                  {"max_attempts": self._max_attempts, "total_timeout": self._total_timeout})
+        return Harness(*steps, final_checks=(*self._final_checks, *goal.checks),
+                       version=self._version, strategy=self._strategy, **limits)
+
+    def _require_plan(self):
+        if not self._steps:
+            raise ValueError("A harness without steps requires a Goal")
 
     def start(self) -> HarnessState:
         """Start an incremental run for a host that executes its own actions."""
+        self._require_plan()
+        if self._budget and self._budget.max_cost is not None:
+            raise ValueError("Cost admission requires Harness.run()")
         return HarnessState(self, live=True)
 
-    def run(self, agent: _Worker) -> Result:
-        """Run and record actions. A total timeout requires a worker accepting timeout=."""
-        state = self.start()
+    def run(self, agent: _Worker | Agent, goal: Goal | None = None, *,
+            log_path: str | Path | None = None,
+            after_first_goal: Callable[[], object] | None = None) -> Result:
+        """Run a worker and optionally append a prompt-free JSONL record."""
+        if after_first_goal is not None and not callable(after_first_goal):
+            raise TypeError("after_first_goal must be callable")
+        if goal is not None:
+            return self.for_goal(goal).run(agent, log_path=log_path, after_first_goal=after_first_goal)
+        self._require_plan()
+        definition = agent if isinstance(agent, Agent) else None
+        worker = definition._worker() if definition else agent
+        state = HarnessState(self, live=True)
+        meter = Meter(worker, definition, self.plan(), state._run_id)
+        try:
+            self._drive(worker, state, meter, after_first_goal)
+        except Exception as exc:
+            metrics = meter.summary(False, monotonic() - state._started, type(exc).__name__)
+            exc.metrics = metrics
+            if log_path is not None:
+                try:
+                    _append_metrics(log_path, metrics)
+                except OSError:
+                    logger.exception("Could not save failure metrics")
+            raise
+        result = state.result
+        metrics = meter.summary(result.achieved, result._elapsed_seconds, result.get("stop_reason"))
+        attach_metrics(result, metrics)
+        result.trace = self.trace(result)
+        if log_path is not None:
+            _append_metrics(log_path, metrics)
+        return result
+
+    def _drive(self, worker, state, meter, after_first_goal):
         while (request := state.next_action()) is not None:
+            if request["kind"] == "goal" and not meter.permits():
+                state.advance(dict(request, kind="cost_limit"))
+                break
             options = {}
             remaining = state._remaining()
             deadline_limited = False
@@ -172,26 +246,34 @@ class Harness:
                 if remaining <= 0:
                     state._record_deadline(started=False)
                     break
-                worker_timeout = getattr(agent, "timeout", None)
+                worker_timeout = getattr(worker, "timeout", None)
                 deadline_limited = not _is_seconds(worker_timeout, positive=True) or (
                     remaining <= worker_timeout
                 )
                 options["timeout"] = remaining if deadline_limited else worker_timeout
+            started = monotonic()
             try:
                 if request["kind"] == "gate":
-                    outcome = agent.gate(request["command"], **options)
+                    outcome = worker.gate(request["command"], **options)
                     event = {**request, "code": outcome.code, "output": outcome.output}
                 else:
-                    report = agent.goal(request["instruction"], memory=False, retries=0, **options)
+                    instruction = request["instruction"]
+                    if meter.definition and meter.definition.system:
+                        instruction = meter.definition.system + "\n\n" + instruction
+                    report = worker.goal(instruction, memory=False, retries=0, **options)
                     event = {**request, "report": report}
-            except RangerTimeout:
-                if not deadline_limited and not state._expired():
+            except Exception as exc:
+                meter.observe(request, monotonic() - started, {}, error=type(exc).__name__)
+                if not isinstance(exc, RangerTimeout) or (not deadline_limited and not state._expired()):
                     raise
                 state._record_deadline(started=True)
                 break
+            meter.observe(request, monotonic() - started, getattr(worker, "last", {}),
+                          code=event.get("code"))
             state.advance(event)
-        assert state.result is not None
-        return state.result
+            if request["kind"] == "goal" and after_first_goal is not None:
+                after_first_goal()
+                after_first_goal = None
 
     def replay(self, events: Iterable[dict]) -> Result:
         """Reconstruct a result from a complete, matching log without running it."""
@@ -203,6 +285,8 @@ class Harness:
 
     def next_action(self, events: Iterable[dict] = ()) -> dict | None:
         """Validate a trace prefix and return the next request, or None if done."""
+        if self._budget and self._budget.max_cost is not None:
+            raise ValueError("Cost admission requires Harness.run()")
         return self._read_events(events).next_action()
 
     def trace(self, result: Result, *, metadata: dict | None = None) -> dict:
@@ -213,6 +297,8 @@ class Harness:
         if metadata is None:
             metadata = getattr(result, "_trace_metadata", {})
         metadata = _copy_metadata(metadata)
+        if hasattr(result, "metrics"):
+            metadata["rangers_metrics"] = _copy_metadata(dict(result.metrics))
         events = self.replay(result.events).events
         run_id = getattr(result, "_run_id", None)
         if run_id is None:
@@ -249,6 +335,13 @@ class Harness:
         result._run_id = run_id
         result._elapsed_seconds = elapsed
         result._trace_metadata = metadata
+        if "rangers_metrics" in metadata:
+            metrics = metadata["rangers_metrics"]
+            if (not isinstance(metrics, dict) or metrics.get("achieved") is not result.achieved
+                    or metrics.get("run_id") != run_id or metrics.get("goal_calls") != result.iterations
+                    or not {"cost_usd", "tokens", "elapsed_seconds", "failures"} <= metrics.keys()):
+                raise ValueError("Invalid run metrics")
+            attach_metrics(result, metrics)
         return result
 
     def _read_events(self, events: Iterable[dict]) -> HarnessState:
@@ -258,6 +351,7 @@ class Harness:
             recorded = iter(events)
         except TypeError:
             raise ValueError("Replay events must be iterable") from None
+        self._require_plan()
         state = HarnessState(self, live=False)
         for event in recorded:
             state.advance(event)
@@ -267,6 +361,8 @@ class Harness:
         remaining = self._max_attempts
         for step in self._steps:
             budget = step.max_iter if remaining is None else min(step.max_iter, remaining)
+            if self._strategy:
+                step = replace(step, instruction=self._strategy + "\n\n" + step.instruction)
             gate = yield from _step_actions(step, budget, _harness_prompt)
             if gate["code"] != 0:
                 reason = "max_attempts" if budget < step.max_iter else None
@@ -311,6 +407,15 @@ class HarnessState:
         if self._request is None:
             raise ValueError("Unexpected extra replay events")
         index = len(self._events)
+        if type(event) is dict and event.get("kind") == "cost_limit":
+            if (self._request["kind"] != "goal" or not self._harness._budget
+                    or self._harness._budget.max_cost is None or type(event.get("attempt")) is not int
+                    or event != dict(self._request, kind="cost_limit")):
+                raise ValueError("Invalid cost limit event")
+            self._events.append(dict(event))
+            self._actions.close()
+            self._finish(event["step"], "max_cost")
+            return
         if (type(event) is dict and event.get("kind") == "deadline"
                 and self._total_timeout is not None):
             started = event.get("started")
@@ -427,3 +532,9 @@ def _validated_event(event: object, expected: dict, index: int) -> dict:
     elif not isinstance(event["report"], str):
         raise ValueError(f"Invalid goal report in event {index}")
     return dict(event)
+
+
+def _append_metrics(path, metrics):
+    line = json.dumps(metrics, allow_nan=False)
+    with Path(path).open("a", encoding="utf-8") as log:
+        log.write(line + "\n")

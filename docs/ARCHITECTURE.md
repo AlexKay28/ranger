@@ -142,7 +142,7 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      36 test modules, 1150 offline tests under
+├── tests/                      37 test modules, 1169 offline tests under
 │                               the one-minute suite budget
 ├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
@@ -151,7 +151,7 @@ ranger/
 
 ## Quality posture
 
-- 1150 tests <!-- tests:1150 -->, well under the enforced 60-second suite
+- 1169 tests <!-- tests:1169 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - CI exercises real shell commands and scripted agents without provider credentials.
@@ -162,7 +162,8 @@ ranger/
 The distribution also includes [`rangers`](PROGRAMMABLE.md), a separate
 command-based API. Its `agent.py`, `adapters.py` and `process.py` implement
 worker execution. `harness.py` handles incremental execution and replay,
-and `evaluation.py` compares Python workflows in fresh workspaces. This
+`experiment.py` defines agents, goals, budgets and telemetry, and
+`evaluation.py` compares workflows and validates the selected pair on held-out tasks. This
 preview has its own configuration and registry. The original `ranger` API
 retains callable gates, async methods, safety rails and run logging.
 Those settings do not carry over to the preview.

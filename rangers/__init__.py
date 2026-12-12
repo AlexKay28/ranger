@@ -40,7 +40,8 @@ from ranger import __version__
 from .adapters import _BACKEND_CLASSES, _Backend, ScriptedBackend, backends, register_backend
 from .agent import Ranger
 from .config import DEFAULT_MODEL
-from .evaluation import evaluate
+from .evaluation import evaluate, optimize
+from .experiment import Agent, Budget, Goal, Pricing
 from .harness import Harness, Step
 from .process import _descendants, _run_contained
 from .results import (Result, RangerError, RangerHarnessError, RangerProtocolError,
@@ -51,7 +52,8 @@ __all__ = ["Ranger", "Result", "RangerError", "RangerTimeout", "RangerHarnessErr
            "DEFAULT_MODEL", "register_backend", "backends", "default", "ask", "do",
            "check", "gate", "items", "choose", "write", "search",
            "summarize", "goal", "loop", "Harness", "Step",
-           "ScriptedBackend", "RangerProtocolError", "evaluate"]
+           "ScriptedBackend", "RangerProtocolError", "evaluate",
+           "Agent", "Budget", "Goal", "Pricing", "optimize"]
 
 # The module-level verbs make the common one-agent script case read like
 # ordinary Python. Assign `rangers.default` to a configured Ranger to replace it.
