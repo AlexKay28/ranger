@@ -1,4 +1,4 @@
-name: Publish to PyPI
+name: Publish to PyPI and GitHub
 
 # Publishes the distribution named `rangers` (import `ranger`) whenever a
 # version tag (v*) is pushed. Requires the PYPI_TOKEN secret — an API token
@@ -49,9 +49,36 @@ jobs:
         run: |
           python -m venv /tmp/rangers-wheel
           /tmp/rangers-wheel/bin/python -m pip install dist/*.whl
-          /tmp/rangers-wheel/bin/python -c "import ranger; assert ranger.__version__ == '${{ github.ref_name }}'.lstrip('v')"
+          /tmp/rangers-wheel/bin/python -I -c 'import os, ranger, rangers; assert "v" + ranger.__version__ == "v" + rangers.__version__ == os.environ["GITHUB_REF_NAME"]'
       - name: Upload to PyPI
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}
         run: python -m twine upload --skip-existing dist/*
+
+  github-release:
+    name: Publish GitHub release
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create release for the uploaded version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              echo "::error::A draft already exists for $tag. Review and publish it manually."
+              exit 1
+            fi
+            echo "Release $tag is already public."
+            exit 0
+          fi
+          gh release create "$tag" --verify-tag --generate-notes \
+            --title "rangers $version" \
+            --notes "[Install rangers $version from PyPI](https://pypi.org/project/rangers/$version/)"

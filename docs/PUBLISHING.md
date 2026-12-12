@@ -1,7 +1,7 @@
-# Publishing `rangers` to PyPI
+# Publishing `rangers` to PyPI and GitHub
 
-The PyPI **distribution** is `rangers`; the Python package remains
-`import ranger`. Publishing is a release operation — never run it from an
+The PyPI distribution `rangers` provides both `import ranger` and
+`import rangers`. Publishing is a release operation — never run it from an
 arbitrary working tree.
 
 ## One-time setup
@@ -26,10 +26,17 @@ here):
 2. builds the wheel **and** the sdist (`python -m build`),
 3. validates metadata and README rendering (`twine check --strict`),
 4. smoke-tests the built wheel in a clean venv — importing it and
-   asserting `ranger.__version__ == tag-without-v`,
+   checking both import versions against the tag,
 5. uploads both artifacts with
    `TWINE_USERNAME=__token__` / `TWINE_PASSWORD: PYPI_TOKEN` and
-   `--skip-existing`.
+   `--skip-existing`,
+6. creates a [GitHub Release](https://github.com/AlexKay28/rangers/releases)
+   for the existing tag with generated notes and a versioned PyPI link.
+
+Only the final job receives repository write access. If that job fails after
+the PyPI upload, rerun the failed job without moving the tag. A published
+release keeps its existing notes. If a draft already exists, review and
+publish it manually, then rerun the job to confirm publication.
 
 History, stated honestly: the workflow has existed since 0.6.1, but until
 the token was configured the runs died at the upload step — the `v0.8.0`,
