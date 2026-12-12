@@ -43,6 +43,28 @@ def _predicate_text(goal: str, gate_cmd, condition) -> str:
     return f"the goal is fully achieved: {goal}"
 
 
+def _validate_gate_timeout(timeout) -> None:
+    """Refuse an invalid gate timeout BEFORE any subprocess spawn.
+
+    gate()'s contract is a positive number of seconds (or None for the
+    instance default); anything else would only blow up inside
+    `communicate()` AFTER the gate process is already running — an
+    orphaned child for a caller who never got a real chance. Rejects
+    non-numbers and numbers <= 0 (bools are ints, but never a sane
+    timeout — they refuse like any other non-number).
+    """
+    if timeout is None:
+        return
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+        raise ValueError(
+            f"gate timeout must be None (instance default) or a number "
+            f"of seconds, got {timeout!r}")
+    if timeout <= 0:
+        raise ValueError(
+            f"gate timeout must be a positive number of seconds, "
+            f"got {timeout!r}")
+
+
 class LoopsMixin:
     """Mixin — composed into ranger.Ranger (no bases)."""
 
@@ -50,8 +72,13 @@ class LoopsMixin:
         """gate() with evidence: returns (ok, clipped output tail).
 
         The tail is stdout+stderr, clipped, so until() can report WHY
-        the gate stayed red — a boolean alone is not a diagnosis.
+        the gate stayed red — a boolean alone is not a diagnosis. The
+        gate timeout validates here, at the one shared gate spawn
+        seam: an invalid value refuses BEFORE any subprocess exists
+        (a direct gate() call and every loop round raise the same
+        ValueError).
         """
+        _validate_gate_timeout(timeout)
         try:
             proc = subprocess.Popen(
                 command,

@@ -203,8 +203,28 @@ class _OpenCodeBackend(_Backend):
         return ["--agent", "plan"]
 
     def build_cmd(self, o, full_prompt, skill_files):
-        """Assemble the `opencode run` argv; dry_run maps to the plan agent."""
-        cmd = ["opencode", "run", "--model", o["model"]]
+        """Assemble the `opencode run` argv; dry_run maps to the plan agent.
+
+        opencode REQUIRES a resolved model id on argv (issue #94): a
+        None or empty resolution refuses loudly HERE, at the shared
+        prep seam, before any argv exists — it must never become a
+        bogus `--model None` flag, and never, by silent omission, a
+        run on an unchosen model. A non-str value keeps raising the
+        TypeError today's spawn seam already raised (argv elements
+        must be str — the same refusal, just earlier).
+        """
+        model = o.get("model")
+        if not isinstance(model, str) or not model:
+            if model is not None and model != "":
+                raise TypeError(
+                    f"opencode --model must be a str id, got "
+                    f"{type(model).__name__}")
+            raise RangerError(
+                "opencode backend resolved no model id — pass model=, "
+                "set RANGER_MODEL, or switch backend= to one that owns "
+                "its own default model"
+            )
+        cmd = ["opencode", "run", "--model", model]
         cmd += self._agent_argv(o)
         if o["auto"]:
             cmd.append("--auto")
