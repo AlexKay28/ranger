@@ -27,6 +27,7 @@ and make real agent calls.
 | | `infra_resilience.py` | Issue-#72 recipe: classify failures via `ranger.is_infra_failure()` (infra vs substantive), pace infra retries on the documented schedule, skip only on 2 consecutive judged rejects, abort with a one-line machine-readable JSON marker (fake harness, 0 agent calls) | **0** |
 | | `ontology_gate.py` | Work-in-a-project-ontology recipe: resolve goal terms against a registry, compile a competency question into a mechanical shell answer, `quote()` the registry before paying (tempdir project, 0 agent calls) | **0** |
 | | `steps_harness.py` | Issue-#92 recipe: immutable `Step`(name, instruction, gate, max_iter) + `Harness` over a scripted agent — gate-first zero-cost pass, untrusted-evidence retry, budget exhaustion, downstream skip (tempdir project, 0 agent calls) | **0** |
+| | `steps_replay.py` | Issue-#93 recipe: `run(agent, trace=[...])` records a harness run to a JSON file, `replay(events)` reproduces the outcome offline (no shell, no model, same control flow), and a tampered trace refuses with a `ValueError` naming the first bad event | **0** |
 | [`monitoring/`](monitoring/) | `project_health.py` | Read-only test status, actionable risks, telemetry | 1 + gate |
 | | `controls.py` | Gates, checks, bounded loops, stats, modes, skills, context | ~6 |
 | | `cost_control.py` | `quote()` a run before paying, trim recall, read `agent.costs` | 2 + quote (free) |
@@ -74,6 +75,10 @@ python examples/code-work/ontology_gate.py
 # bounded verification steps: gate first (free), untrusted-evidence
 # retries, honest exhaustion, downstream steps skipped (0 agent calls)
 python examples/code-work/steps_harness.py
+
+# record a run's decisions to JSON, replay it offline (no shell, no
+# model), and watch the tampered trace refuse
+python examples/code-work/steps_replay.py
 
 # independent read-only lookups overlapping via par_map
 python examples/backends/parallel_search.py "where is usage documented"

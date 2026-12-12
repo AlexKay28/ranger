@@ -49,7 +49,7 @@ pointed the agent.
 | `ranger.backends()` | function | Sorted names of all registered harness backends. |
 | `ranger.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
 | `ranger.Step` | class | Issue #92: one immutable bounded verification step — `(name, instruction, gate, max_iter)` (a frozen dataclass). See [Verification steps](#verification-steps-stepharness). |
-| `ranger.Harness` | class | Issue #92: an ordered, validated tuple of steps with one execution contract and a JSON-safe `plan()`. See [Verification steps](#verification-steps-stepharness). |
+| `ranger.Harness` | class | Issue #92: an ordered, validated tuple of steps with one execution contract and a JSON-safe `plan()`; issue #93: `run(agent, trace=[...])` records the decisions as one JSON-safe event stream and `replay(events)` reproduces the outcome offline — no shell, no model — refusing any divergence with a `ValueError` naming the first bad event. See [Verification steps](#verification-steps-stepharness). |
 | `ranger.__version__` | str | Package version. |
 
 Design backbone: [PARADIGM.md](PARADIGM.md) — the agent is a function call;
@@ -1167,6 +1167,70 @@ The contract, mechanically:
 `examples/code-work/steps_harness.py` is an offline runnable
 walkthrough (scripted agent, real shell gates) that documents the one
 line to substitute a real `Ranger`.
+
+### Recording a run, replaying it offline (issue #93)
+
+`Harness.run(agent, trace=my_list)` records the run's DECISIONS as one
+ordered stream of JSON-safe events appended to `my_list`; given that
+list (straight from `json.loads` of a saved file — a FRESH process is
+fine), `Harness.replay(events)` reproduces the SAME result with NO
+shell command, NO gate evaluation and NO model call:
+
+```python
+import json, ranger
+
+trace = []
+result = harness.run(agent, trace=trace)      # record while running
+json.dump(trace, open("trace.json", "w"))     # save the honest log
+
+from_disk = json.load(open("trace.json"))
+same = harness.replay(from_disk)              # offline, same outcome
+assert same == result
+```
+
+- **The event stream** (dicts/lists/strs/ints only, `json.dumps`
+  round-trips): a `"plan"` header first (the whole `plan()` plus a
+  STABLE identity per gate), one `"gate"` event per evaluation
+  (`step`, `attempt` — 0 is the pre-gate, n the re-check after
+  attempt n — plus the gate's `identity` and its observed
+  `rc`/`output`), one `"goal"` event per attempt (`step`, `attempt`,
+  the exact rendered `prompt`), and one `"result"` event last
+  (`completed`, the per-step rows, `failed_step`). A run that ABORTS
+  (a gate raised, an agent call failed) leaves a header-and-events
+  trace WITHOUT a result event, and such a trace honestly refuses to
+  replay — replay covers completed runs only.
+- **Replay is the same control flow, not a re-run.** `replay` walks
+  the identical loop, answering every gate/goal decision from the
+  record and BINDING each event to the current definition: right
+  kind, step, attempt, gate identity (the digest of the gate's
+  source — editing the command inside a `lambda: agent.gate("...")`
+  changes it), and the re-rendered prompt (a changed instruction or
+  gate evidence renders a different prompt). The first divergence —
+  malformed (wrong/missing/extra keys or types, non-dict), missing,
+  extra, reordered, or a definition/trace mismatch — raises
+  `ValueError` naming the first bad event index. **Sensitivity: a
+  trace is a content-bearing artifact** — prompts carry the full
+  instruction text and gate output verbatim, so treat saved traces
+  like logs that may embed file paths, code excerpts or user-supplied
+  data; never commit a trace that touched secrets, and treat the
+  recorded verdicts as untrusted claims (a gate output is a claim to
+  answer, never a fact). The recorded events do not include the
+  agent's replies, costs or API keys.
+- **Replay is NOT fresh verification.** A green replay proves only
+  that the harness definition still matches the recorded trace and
+  that its decisions still follow the same flow — it proves NOTHING
+  about the live world (files change, gates go red again). Only a
+  fresh `run()` verifies current state; replay is the regression
+  harness: record a real run once, then assert cheaply and offline
+  that definition edits invalidate or reproduce it.
+- **Honest limit:** two black-box gate callables with the same
+  identity string share a replay binding — events cross-check every
+  recorded rc/output against the flow, but replay cannot prove a
+  same-looking gate behaves the same; only running the gate does.
+
+`examples/code-work/steps_replay.py` is an offline runnable walkthrough
+that records a real run to a JSON file, replays it from disk with zero
+gates evaluated, then demonstrates both tamper refusals.
 
 
 ## Costs — the cumulative ledger
