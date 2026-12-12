@@ -48,6 +48,7 @@ from ._backends import (_Backend, _BACKEND_CLASSES, backends,
                         register_backend)
 from ._board import Board
 from ._debate import debate
+from ._steps import Harness, Step
 from ._runlog import verify_chain
 from ._safety import SafetyMixin
 from ._snapshots import SnapshotMixin
@@ -59,7 +60,7 @@ from ._engine import EngineMixin
 __all__ = ["Ranger", "RangerError", "RangerTimeout", "RangerHarnessError",
            "RangerCapacityError", "is_infra_failure", "DEFAULT_MODEL",
            "register_backend", "backends", "debate", "Board",
-           "verify_chain"]
+           "verify_chain", "Step", "Harness"]
 __version__ = "0.12.0"
 
 # One-time staleness warning guard: a process that resolves a run to the

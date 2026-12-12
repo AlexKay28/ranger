@@ -48,6 +48,8 @@ pointed the agent.
 | `ranger.DEFAULT_MODEL` | str | Package-default model ID (opencode backend). |
 | `ranger.backends()` | function | Sorted names of all registered harness backends. |
 | `ranger.register_backend(name, cls)` | function | Register a custom harness adapter — see Backends below. |
+| `ranger.Step` | class | Issue #92: one immutable bounded verification step — `(name, instruction, gate, max_iter)` (a frozen dataclass). See [Verification steps](#verification-steps-stepharness). |
+| `ranger.Harness` | class | Issue #92: an ordered, validated tuple of steps with one execution contract and a JSON-safe `plan()`. See [Verification steps](#verification-steps-stepharness). |
 | `ranger.__version__` | str | Package version. |
 
 Design backbone: [PARADIGM.md](PARADIGM.md) — the agent is a function call;
@@ -1098,6 +1100,74 @@ agents through `par_map` is the same two seams: each fan-out call
 posts its row at completion and the follow-up dialogue run reads both.
 
 `examples/multiagent/board.py` is a runnable walkthrough.
+
+## Verification steps (Step/Harness)
+
+`ranger.Step` + `ranger.Harness` (issue #92) are a CALLER-SIDE
+layered protocol OVER the existing API — plain Python objects, no
+second engine, no new constructor keywords. A step names one goal,
+the mechanical check that decides it and a hard budget; a harness
+executes the ordered definition with one contract:
+
+```python
+import ranger
+
+step = ranger.Step(
+    "tests", "make the test suite pass",
+    lambda: agent.gate("python -m pytest -q"),   # zero-arg gate
+    max_iter=3)
+harness = ranger.Harness(step)
+
+import json
+print(json.dumps(harness.plan()))
+# {"steps": [{"name": "tests", "instruction": "...", "max_iter": 3}],
+#  "max_goal_calls": 3}
+
+result = harness.run(agent)     # agent: any Ranger
+if not result["completed"]:
+    print(result["failed_step"], "stayed red")
+```
+
+The contract, mechanically:
+
+- **Definition validates before execution.** `Step` refuses an empty
+  or non-str name, an empty instruction, a non-callable gate and a
+  `max_iter` that is not a real int ≥ 0 (bools refused, `ValueError`
+  at construction); `Harness()` refuses an empty definition,
+  non-`Step` entries (`TypeError`) and duplicate names. Steps are
+  IMMUTABLE (frozen dataclass) — a definition cannot drift between
+  `plan()` and `run()`.
+- **`plan()` is JSON-safe**: dicts/lists/strs/ints only
+  (`json.dumps` round-trips), carrying the ordered steps plus
+  `max_goal_calls` = `sum(max_iter)` — the maximum total goal calls,
+  priced before any run decides to pay it.
+- **The gate runs FIRST.** A green gate passes the step at ZERO agent
+  calls. The gate is any zero-argument callable following a REUSED
+  convention: a `Ranger.gate()`-style bool (`True` = rc 0), an
+  `(rc, output)` pair, or an object with `rc`/`output` attributes;
+  anything else is an unparseable shape and refuses (`gate_evidence`
+  in `ranger/_steps.py`).
+- **On red, the evidence rides the goal prompt — UNTRUSTED.** Each
+  attempt is ONE goal call with `memory=False, session=None,
+  retries=0` (memory-free, session-free, single-shot — passing your
+  own `memory`/`session`/`retries` to `run()` refuses up front), the
+  gate's exit code and output framed as evidence to verify, never
+  facts to copy. The gate is RE-CHECKED after every attempt; a red
+  re-check feeds its own output to the next attempt.
+- **The first exhausted step stops the harness.** It reports
+  `"exhausted"` and every downstream step `"skipped"` (its gate is
+  never evaluated). `max_iter=0` is a valid gate-only step: red means
+  exhausted with ZERO goal calls spent.
+- **Nothing is faked.** A gate that raises or an agent run that fails
+  propagates to the caller unchanged; `run()` returns
+  `{"completed": bool, "steps": [{"name", "status", "attempts",
+  "rc", "output"}], "failed_step": name-or-None}` — the same
+  JSON-safe row shape for every status.
+
+`examples/code-work/steps_harness.py` is an offline runnable
+walkthrough (scripted agent, real shell gates) that documents the one
+line to substitute a real `Ranger`.
+
 
 ## Costs — the cumulative ledger
 
