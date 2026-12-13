@@ -8,6 +8,7 @@ from math import fsum
 from pathlib import Path
 from typing import Iterable
 
+from ._live import live
 from .experiment import Agent, Goal
 from .harness import Harness, Step
 from .results import Result
@@ -61,29 +62,49 @@ class Workflow:
         """Return each worker's offline report in execution order."""
         return {job.name: job.harness.preflight(job.agent, job.goal) for job in self._jobs}
 
-    def run(self, *, log_path: str | Path | None = None) -> Result:
+    def run(self, *, log_path: str | Path | None = None, pretty: bool = True) -> Result:
         """Run independent branches, block failed descendants and check for regressions.
 
         Each job owns its budget. Backend exceptions propagate as in Harness.run.
         """
         self.preflight()
+        bound = [job.harness.for_goal(job.goal) for job in self._jobs]
+        verification = []
+        groups = []
+        for job, method in zip(self._jobs, bound):
+            plan = method.plan()
+            groups.append((job.name, job.agent.model, plan, job.depends_on))
+            steps = [Step(f"verify-{i}", "Verify", command, 0)
+                     for i, command in enumerate(plan["final_checks"], 1)]
+            verification.append(Harness(*steps, total_timeout=plan.get("total_timeout")))
+        for job, check in zip(self._jobs, verification):
+            groups.append((f"Recheck {job.name}", "host", check.plan()))
+        with live("Workflow", pretty, groups) as panel:
+            return self._execute(bound, verification, panel, log_path)
+
+    def _execute(self, bound, verification, panel, log_path):
         runs, blocked, checks = {}, {}, {}
-        for job in self._jobs:
+        for index, job in enumerate(self._jobs):
             missing = [n for n in job.depends_on if n in blocked or not runs[n].achieved]
             if missing:
                 blocked[job.name] = missing
+                if panel:
+                    panel.block(index)
                 continue
-            runs[job.name] = job.harness.run(job.agent, job.goal, log_path=log_path)
+            if panel:
+                panel.index = index
+            runs[job.name] = bound[index]._execute(job.agent, log_path, None, panel)
 
         # Later workers can invalidate an earlier job. Recheck its contract
         # without granting any new worker attempts or repeating intermediate steps.
-        for job in self._jobs:
+        for index, job in enumerate(self._jobs):
+            if panel:
+                panel.index = index + len(self._jobs)
             if job.name in blocked or not runs[job.name].achieved:
+                if panel:
+                    panel.block(panel.index)
                 continue
-            plan = job.harness.for_goal(job.goal).plan()
-            steps = [Step(f"verify-{i}", "Verify", command, 0)
-                     for i, command in enumerate(plan["final_checks"], 1)]
-            checks[job.name] = Harness(*steps, total_timeout=plan.get("total_timeout")).run(job.agent)
+            checks[job.name] = verification[index]._execute(job.agent, None, None, panel)
 
         costs = [run.cost_usd for run in runs.values()]
         return Result(achieved=len(checks) == len(self._jobs) and all(c.achieved for c in checks.values()),

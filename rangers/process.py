@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import selectors
 import signal
+import time
 import subprocess
 from pathlib import Path
 
@@ -78,7 +80,44 @@ def _kill_tree(proc: "subprocess.Popen") -> None:
         pass
 
 
-def _run_contained(*popenargs, timeout=None, capture_output=False, **kwargs):
+def _stream_cli(proc, timeout, on_line):
+    """Drain both pipes under one deadline, retaining the original JSONL for parsing."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+
+    def remaining():
+        if deadline is None:
+            return None
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise subprocess.TimeoutExpired(proc.args, timeout)
+        return left
+
+    out, err = bytearray(), bytearray()
+    offset = 0
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ, out)
+        selector.register(proc.stderr, selectors.EVENT_READ, err)
+        while selector.get_map():
+            for key, _ in selector.select(remaining()):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    continue
+                key.data.extend(chunk)
+                if key.data is out and b"\n" in chunk:
+                    end = out.rfind(b"\n") + 1
+                    for line in out[offset:end].splitlines():
+                        if len(line) <= 65536:
+                            on_line(line.decode("utf-8", "replace"))
+                    offset = end
+    proc.wait(timeout=remaining())
+    proc.stdout.close()
+    proc.stderr.close()
+    return tuple(data.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                 for data in (out, err))
+
+
+def _run_contained(*popenargs, timeout=None, capture_output=False, on_line=None, **kwargs):
     """Run a command and clean up its process group when it cannot finish.
 
     ``subprocess.run`` only terminates its direct child after a timeout.  Ranger
@@ -93,8 +132,11 @@ def _run_contained(*popenargs, timeout=None, capture_output=False, **kwargs):
         kwargs["stderr"] = subprocess.PIPE
     proc = subprocess.Popen(*popenargs, **kwargs)
     try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        if on_line and os.name == "posix" and capture_output:
+            stdout, stderr = _stream_cli(proc, timeout, on_line)
+        else:
+            stdout, stderr = proc.communicate(timeout=timeout)
+    except BaseException:
         _kill_tree(proc)
         raise
     return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)

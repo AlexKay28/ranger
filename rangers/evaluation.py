@@ -126,7 +126,7 @@ def _bind(harness, factory, goals):
         if not isinstance(agent, Agent):
             raise TypeError("Agent factories must return Agent instances")
         return harness.run(replace(agent, cwd=task.cwd), goals[task.name],
-                           after_first_goal=task.observe_first)
+                           after_first_goal=task.observe_first, pretty=False)
     return run
 
 

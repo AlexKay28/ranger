@@ -142,16 +142,16 @@ ranger/
 │   └── py.typed                PEP 561 marker
 ├── scripts/                    cheatsheet generator, module-split record,
 │                               import report, refactor-issue catalog (historical)
-├── tests/                      40 test modules, 1196 offline tests under
+├── tests/                      41 test modules, 1204 offline tests under
 │                               the one-minute suite budget
-├── pyproject.toml / MANIFEST.in / LICENSE / SKILL.md / README.md
+├── pyproject.toml / MANIFEST.in / LICENSE / rangers/SKILL.md / README.md
 ├── pcina.toml                  review-gated quality budgets (measured maxima)
 └── AGENTS_NOTE.txt             "reviewed by rangers" provenance note
 ```
 
 ## Quality posture
 
-- 1196 tests <!-- tests:1196 -->, well under the enforced 60-second suite
+- 1204 tests <!-- tests:1204 -->, well under the enforced 60-second suite
   budget, including introspection-based docs gates (an undocumented method
   reddens CI; a `<!-- tests:N -->` marker keeps the counted claim honest).
 - CI exercises real shell commands and scripted agents without provider credentials.

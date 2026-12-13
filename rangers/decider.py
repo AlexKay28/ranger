@@ -7,6 +7,7 @@ from time import monotonic
 from typing import Sequence
 from uuid import uuid4
 
+from ._live import live
 from .adapters import ScriptedBackend
 from .experiment import Agent, Meter, Pricing
 from .results import RangerProtocolError, Result
@@ -22,7 +23,7 @@ class Decider:
                            timeout=timeout, effort=effort, pricing=pricing,
                            estimated_call_usd=estimated_call_usd)
 
-    def decide(self, question: str, options: Sequence[str], *, evidence=None) -> Result:
+    def decide(self, question: str, options: Sequence[str], *, evidence=None, pretty: bool = True) -> Result:
         """Return choice and metrics. Only an exact label after trimming whitespace is valid.
 
         Evidence must be JSON serializable. Protocol and backend errors propagate
@@ -48,6 +49,16 @@ class Decider:
         )
         if self.agent.system:
             prompt = self.agent.system + "\n\n" + prompt
+        plan = {"steps": [{"name": "Decision"}]}
+        with live("Decider", pretty, [("Route", self.agent.model, plan)]) as panel:
+            if panel:
+                panel.begin({"step": "Decision", "kind": "decision"})
+            result = self._choose(prompt, labels)
+            if panel:
+                panel.decision(result)
+            return result
+
+    def _choose(self, prompt, labels):
         worker = self.agent._worker()
         meter = Meter(worker, self.agent, {}, uuid4().hex)
         request = dict(kind="decision", step="decide", attempt=1, instruction=prompt)

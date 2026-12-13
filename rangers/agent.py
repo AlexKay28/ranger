@@ -12,7 +12,8 @@ import uuid
 from pathlib import Path
 from typing import Callable
 
-from .adapters import _BACKEND_CLASSES, ScriptedBackend
+from .adapters import _BACKEND_CLASSES, ScriptedBackend, _CodexBackend, _OpenCodeBackend
+from ._live import active
 from .config import _RUN_KEYS, _resolve_model, _validate_timeout, _validate_run_configuration
 from .harness import _run_loop
 from .parsing import parse_verdict
@@ -717,7 +718,7 @@ class Ranger:
         )
         spinner = None
         started = time.time()
-        if o["pretty"] and getattr(sys.stderr, "isatty", lambda: False)():
+        if o["pretty"] and active.get() is None and getattr(sys.stderr, "isatty", lambda: False)():
             from . import _Spinner
             spinner = _Spinner(label, prompt)
             spinner.start()
@@ -754,6 +755,10 @@ class Ranger:
     def _invoke(self, adapter, cmd, o, child_env, label, spinner, started, use_stats):
         from . import _run_contained
 
+        panel = active.get()
+        stream = {}
+        if panel and (type(adapter) is _CodexBackend or (type(adapter) is _OpenCodeBackend and use_stats)):
+            stream["on_line"] = panel.feed
         for attempt in range(o["retries"] + 1):
             command_started = time.monotonic()
             logger.debug("command start: model=%r label=%r", o["model"], label)
@@ -762,7 +767,7 @@ class Ranger:
                     cmd, cwd=self.cwd, env=child_env, capture_output=True,
                     text=True, encoding="utf-8", errors="replace",
                     stdin=subprocess.DEVNULL, start_new_session=True,
-                    timeout=o["timeout"],
+                    timeout=o["timeout"], **stream,
                 )
             except KeyboardInterrupt:
                 raise

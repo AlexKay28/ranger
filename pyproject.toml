@@ -1,6 +1,6 @@
 [project]
 name = "rangers"
-version = "0.15.0"
+version = "0.16.0"
 description = "Python framework for building, verifying and evaluating AI agents and their harnesses"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.9"
@@ -30,10 +30,10 @@ classifiers = [
 rangers = "rangers.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/AlexKay28/ranger"
-Documentation = "https://github.com/AlexKay28/ranger/tree/main/docs"
-Repository = "https://github.com/AlexKay28/ranger"
-Issues = "https://github.com/AlexKay28/ranger/issues"
+Homepage = "https://github.com/AlexKay28/rangers"
+Documentation = "https://github.com/AlexKay28/rangers/tree/main/docs"
+Repository = "https://github.com/AlexKay28/rangers"
+Issues = "https://github.com/AlexKay28/rangers/issues"
 
 [project.optional-dependencies]
 dev = ["build>=1.2", "pytest", "twine>=6.0"]
@@ -47,4 +47,4 @@ packages = ["ranger", "rangers", "rangers.recipes"]
 
 [tool.setuptools.package-data]
 ranger = ["py.typed"]
-rangers = ["py.typed", "SKILL.md"]
+rangers = ["py.typed", "SKILL.md", "references/*.md"]

@@ -10,6 +10,7 @@ from . import __version__, discover_backends
 from .demo import run_repair
 
 RECIPES = {
+    "live": "Watch a two-worker graph recover from a failed check in a terminal.",
     "decider": "Route a failed check to a worker using a separate decision model.",
     "workflow": "Save a goal and agent bundle, then run dependent workers twice.",
     "preflight": "Compare cost admission and effort settings before switching workers.",
@@ -42,10 +43,18 @@ def doctor(args):
     return int(bool(missing))
 
 
+def skill_files(entry="SKILL.md"):
+    package = files("rangers")
+    guides = {f"references/{item.name}": item.read_text(encoding="utf-8")
+              for item in package.joinpath("references").iterdir() if item.name.endswith(".md")}
+    guides[entry] = package.joinpath("SKILL.md").read_text(encoding="utf-8")
+    return guides
+
+
 def init(root):
     content = {
         "main.py": source("demo"),
-        "AGENTS.md": files("rangers").joinpath("SKILL.md").read_text(encoding="utf-8"),
+        **skill_files("AGENTS.md"),
         "requirements.txt": f"rangers=={__version__}\n",
         ".gitignore": "__pycache__/\ntrace*.json\n",
         "README.md": """# Verified repair
@@ -77,6 +86,7 @@ class RepairTest(unittest.TestCase):
     }
     root.mkdir(parents=True, exist_ok=False)
     for name, text in content.items():
+        (root / name).parent.mkdir(exist_ok=True)
         (root / name).write_text(text, encoding="utf-8")
     print(f"Created {root}. Run python main.py and python -m unittest -v inside it.")
 

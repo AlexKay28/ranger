@@ -14,6 +14,18 @@ source. Use `python -m rangers skill` to read it, `python -m rangers api --json`
 for installed signatures and `python -m rangers demo --source` to obtain
 a complete offline example. The PyPI 0.13.0 wheel lacks these commands.
 
+### Read or export the skill
+
+With rangers 0.16.0 or later, `python -m rangers skill --topic harness` prints the
+repair guide. Use `decisions`, `workflows` or `evaluation` for the other
+guides. The 0.15.0 wheel contains the earlier single-file skill.
+
+Run `python -m rangers skill --install ./export` to
+create a standalone `export/rangers/` with only the skill and its references.
+Use this directory for registry publication. The Python package directory
+also contains runtime code. To compare an older installation, export to
+a fresh directory and review the differences before replacing local edits.
+
 ## Agent systems, goals and telemetry
 
 Use a powerful model or an engineer to develop a procedure. Save that
@@ -844,6 +856,43 @@ the harness stream into the answer plus optional telemetry merged into
 models. Custom registrations live in-process only.
 
 ## Live progress UI
+
+Run `python -m rangers demo --live` in a terminal to watch an offline
+two-worker invoice workflow recover from an incorrect draft. The demo uses
+scripted workers, synthetic prices and real shell checks.
+
+### Reading a run
+
+`Harness.run`, `Workflow.run` and `Decider.decide` draw a single live panel on
+interactive stderr. Jobs appear in execution order with arrows pointing to
+their dependencies. The highlighted row shows the active check or worker,
+its elapsed time and the most recent failing exit code on a retry.
+A tick records a passed gate or a valid decision label. The progress bar
+counts completed rows, including final verification. A blocked descendant
+uses ⊘. Short terminals follow the active row. Below 40 columns or seven
+lines the panel stays hidden.
+
+The footer reports worker calls and available token and cost totals after
+each call. A harness cap is a dispatch limit. A workflow with separate
+job budgets has no shared cap. Incomplete prices appear as unknown.
+
+### Activity and privacy
+
+On POSIX, the built-in Codex and OpenCode adapters can display tool activity
+as they emit JSON lines. Event timing varies by backend. OpenCode needs
+statistics enabled, as it is for Agent. The panel omits raw arguments, tool
+output, prompts and private reasoning events. Set `RANGERS_DETAILS=1` to
+preview Codex commentary and OpenCode text events. These can contain project
+data. Keep model, step and job names suitable for display.
+
+Call `rangers.progress(message)` inside an in-process worker callback to
+show an explicit public update. Outside the active panel this is a no-op.
+Avoid printing over the panel from the same terminal. Use `pretty=False`
+on the run or decision to silence it. Redirecting stderr disables the
+panel, `NO_COLOR=1` removes colors and `TERM=dumb` disables the panel.
+Evaluation batches stay quiet.
+
+### Direct Ranger calls
 
 When `stderr` is a TTY and `pretty=True` (default), each command draws one
 morphing opencode-wizard-style line — spinner + elapsed clock while running

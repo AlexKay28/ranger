@@ -6,14 +6,14 @@ Use `python -m rangers skill` for instructions and `python -m rangers api --json
 
 ## Programmable API (import rangers)
 
-- [Agent skill](https://raw.githubusercontent.com/AlexKay28/ranger/main/rangers/SKILL.md) — start here.
-- [Offline repair](https://raw.githubusercontent.com/AlexKay28/ranger/main/rangers/demo.py) — scripted worker and real checks.
-- [Model transfer](https://raw.githubusercontent.com/AlexKay28/ranger/main/rangers/recipes/harness_transfer.py) — compare workers on held-out tasks.
-- [API guide](https://raw.githubusercontent.com/AlexKay28/ranger/main/docs/PROGRAMMABLE.md) — goals, budgets, replay and metrics.
-- [Methodology](https://raw.githubusercontent.com/AlexKay28/ranger/main/docs/METHODOLOGY.md) — design and evaluate a harness.
-- [Recipes](https://raw.githubusercontent.com/AlexKay28/ranger/main/examples/PROGRAMMABLE.md) — choose a workflow.
+- [Agent skill](https://raw.githubusercontent.com/AlexKay28/rangers/main/rangers/SKILL.md) — start here.
+- [Offline repair](https://raw.githubusercontent.com/AlexKay28/rangers/main/rangers/demo.py) — scripted worker and real checks.
+- [Model transfer](https://raw.githubusercontent.com/AlexKay28/rangers/main/rangers/recipes/harness_transfer.py) — compare workers on held-out tasks.
+- [API guide](https://raw.githubusercontent.com/AlexKay28/rangers/main/docs/PROGRAMMABLE.md) — goals, budgets, replay and metrics.
+- [Methodology](https://raw.githubusercontent.com/AlexKay28/rangers/main/docs/METHODOLOGY.md) — design and evaluate a harness.
+- [Recipes](https://raw.githubusercontent.com/AlexKay28/rangers/main/examples/PROGRAMMABLE.md) — choose a workflow.
 
 ## Callable API (import ranger)
 
-- [Separate skill](https://raw.githubusercontent.com/AlexKay28/ranger/main/SKILL.md) — use for existing callable workflows.
-- [Reference](https://raw.githubusercontent.com/AlexKay28/ranger/main/docs/API.md) — singular API signatures.
+- [Callable guide](https://raw.githubusercontent.com/AlexKay28/rangers/main/docs/CALLABLE.md) — use for existing callable workflows.
+- [Reference](https://raw.githubusercontent.com/AlexKay28/rangers/main/docs/API.md) — singular API signatures.

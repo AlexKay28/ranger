@@ -29,7 +29,7 @@ API_TEXT = (REPO / "docs" / "API.md").read_text()
 README_TEXT = (REPO / "README.md").read_text()
 COMMANDS_TEXT = (REPO / "docs" / "commands.md").read_text()
 CHEATSHEET_SOURCE = (REPO / "scripts" / "cheatsheet.py").read_text()
-SKILL_TEXT = (REPO / "SKILL.md").read_text()
+CALLABLE_TEXT = (REPO / "docs" / "CALLABLE.md").read_text()
 
 # Backends the PACKAGE itself ships, snapshotted at import time (a test
 # registering a custom backend must not turn this pin order-dependent).
@@ -86,7 +86,7 @@ def test_readme_links_the_reference_and_catalog():
 def test_cheatsheet_is_embedded_and_covers_the_shipped_surface():
     """The README image is generated data, not a stale opaque artifact."""
     image = REPO / "docs" / "cheatsheet.png"
-    assert 'src="https://raw.githubusercontent.com/AlexKay28/ranger/' in README_TEXT
+    assert 'src="https://raw.githubusercontent.com/AlexKay28/rangers/' in README_TEXT
     assert image.is_file() and image.stat().st_size > 20_000
     # PNG IHDR: dimensions remain legible on GitHub, no Pillow dependency in CI.
     with image.open("rb") as f:
@@ -104,13 +104,13 @@ def test_cheatsheet_is_embedded_and_covers_the_shipped_surface():
     assert "ranger.__version__" in CHEATSHEET_SOURCE  # version is not hardcoded
 
 
-def test_root_skill_is_shipped_and_covers_safe_agent_workflows():
-    assert SKILL_TEXT.startswith("---\nname: ranger\n")
+def test_callable_guide_covers_safe_agent_workflows():
+    assert not CALLABLE_TEXT.startswith("---")
     for detail in ("pip install rangers", "import ranger", "gate_cmd=",
                    "max_iter", "RangerError", "KeyboardInterrupt",
                    "subprocess.run", "subprocess.Popen", "OpenRouter",
                    "AlexKay28/ranger", "ranger execution bug"):
-        assert detail in SKILL_TEXT, f"SKILL.md misses {detail!r}"
+        assert detail in CALLABLE_TEXT, f"CALLABLE.md misses {detail!r}"
 
 
 def test_examples_compile_and_are_main_guarded():
@@ -267,7 +267,7 @@ def test_readme_carries_pypi_badges():
 
 # --- doc-claim truth gates (issue #78) ---------------------------------------
 #
-# README.md and SKILL.md make capability claims; each registered claim is
+# README.md and CALLABLE.md make capability claims; each registered claim is
 # pinned here to (a) an anchor snippet that must remain in the named doc
 # prose and (b) the pinning test(s) whose NAME must appear next to the
 # claim in that doc. Two failure modes are both mechanical now:
@@ -276,54 +276,54 @@ def test_readme_carries_pypi_badges():
 # Anchors are short verbatim fragments of the claim sentence; tests are
 # cited inline (backticked) so the prose stays prose — no claims tables.
 
-_DOC_TEXTS = {"README": README_TEXT, "SKILL": SKILL_TEXT}
+_DOC_TEXTS = {"README": README_TEXT, "CALLABLE": CALLABLE_TEXT}
 
 CLAIMS = [
     # issue #60 — capacity classification + fixed backoff; session strip
     ("README", "paces retries with a fixed escalating backoff",
      ["test_capacity_retries_sleep_the_escalating_schedule"]),
-    ("SKILL", "backs off retries 2.0",
+    ("CALLABLE", "backs off retries 2.0",
      ["test_capacity_retries_sleep_the_escalating_schedule"]),
     ("README", "is ALWAYS stripped from children",
      ["test_session_id_is_stripped_from_the_child_by_default"]),
     # issue #61 — lean_env curated child environment
     ("README", "nothing inherited can boot the per-runner fleet",
      ["test_lean_strips_invasive_inherited_vars"]),
-    ("SKILL", "drops every inherited OPENCODE_*/MCP/plugin var",
+    ("CALLABLE", "drops every inherited OPENCODE_*/MCP/plugin var",
      ["test_lean_strips_invasive_inherited_vars"]),
     # issue #62 — child_limits per-child rlimits
     ("README", "own rlimits via a `prlimit` wrapper",
      ["test_policy_prefixes_the_sync_spawn_argv"]),
-    ("SKILL", "one runaway dies at ITS limit instead",
+    ("CALLABLE", "one runaway dies at ITS limit instead",
      ["test_policy_prefixes_the_sync_spawn_argv"]),
     # issue #63 — capacity_check pre-spawn sensing
     ("README", "measured numbers in the message",
      ["test_near_limit_memory_refuses_before_spawn_with_measured_numbers"]),
-    ("SKILL", "refuses with `RangerCapacityError` before any spawn",
+    ("CALLABLE", "refuses with `RangerCapacityError` before any spawn",
      ["test_near_limit_memory_refuses_before_spawn_with_measured_numbers"]),
     # issue #72 — is_infra_failure, one machine-checkable branch
-    ("SKILL", "while ordinary verdict-ish failures stay",
+    ("CALLABLE", "while ordinary verdict-ish failures stay",
      ["test_issue72_econnreset_evidence_line_is_infra",
       "test_capacity_refusal_is_infra_but_never_retried"]),
     # issue #74 — idempotent_effectful run_log-backed replay guard
-    ("SKILL", "already landed",
+    ("CALLABLE", "already landed",
      ["test_edit_retried_after_post_write_death_noops"]),
-    ("SKILL", "No run_log, no protection",
+    ("CALLABLE", "No run_log, no protection",
      ["test_run_log_off_means_no_protection_and_no_files"]),
     # issue #75 — prev hash chain + caller-side verify_chain
-    ("SKILL", "chains it to its predecessor",
+    ("CALLABLE", "chains it to its predecessor",
      ["test_deleted_middle_row_breaks_at_exact_index",
       "test_verify_chain_is_exported_caller_tooling"]),
     # issue #76 — loop predicate rows in the run_log
-    ("SKILL", "one loop-outcome record",
+    ("CALLABLE", "one loop-outcome record",
      ["test_achieved_round_two_carries_gate_command_predicate"]),
     # issue #68 — ranger.Board opt-in cross-agent visibility
     ("README", "pure fact calls exempt on both sides",
      ["test_completed_ask_posts_exactly_one_row",
       "test_pure_labels_never_post"]),
-    ("SKILL", "posts a named",
+    ("CALLABLE", "posts a named",
      ["test_completed_ask_posts_exactly_one_row"]),
-    ("SKILL", "excluded on BOTH sides",
+    ("CALLABLE", "excluded on BOTH sides",
      ["test_pure_labels_never_post",
       "test_header_is_pinned_verbatim"]),
 ]
@@ -343,7 +343,7 @@ def _suite_test_names():
 
 
 def test_docs_cite_only_tests_that_exist():
-    """Any `test_*` name README/SKILL cite must be a real suite test.
+    """Any `test_*` name README/CALLABLE cite must be a real suite test.
 
     A citation that outlives its test is exactly as dishonest as an
     uncited claim: this gate makes every doc-cited test name resolvable,

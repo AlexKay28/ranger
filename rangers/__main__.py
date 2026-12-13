@@ -3,7 +3,6 @@
 import argparse
 import inspect
 import json
-from importlib.resources import files
 from pathlib import Path
 
 import rangers
@@ -41,33 +40,45 @@ def _api(args, parser):
 
 
 def _skill(args, parser):
-    text = files("rangers").joinpath("SKILL.md").read_text(encoding="utf-8")
+    content = _guide.skill_files()
     if args.install is None:
-        print(text, end="")
+        key = f"references/{args.topic}.md" if args.topic else "SKILL.md"
+        if key not in content:
+            parser.error("Unknown topic. Choose from " + ", ".join(
+                Path(name).stem for name in content if name.startswith("references/")))
+        print(content[key], end="")
         return
-    target = args.install / "rangers" / "SKILL.md"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    try:
+    root = args.install / "rangers"
+    pending = {}
+    for name, text in content.items():
+        target = root / name
+        if target.exists():
+            if target.read_text(encoding="utf-8") != text:
+                parser.error(f"{target} already exists with different instructions. Compare before updating.")
+        else:
+            pending[target] = text
+    for target, text in pending.items():
+        target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("x", encoding="utf-8") as handle:
             handle.write(text)
-    except FileExistsError:
-        if target.read_text(encoding="utf-8") != text:
-            parser.error(f"{target} already exists with different instructions. Compare before updating.")
-    print(target)
+    print(root / "SKILL.md")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
     skill = commands.add_parser("skill", help="Print or explicitly install the bundled SKILL.md")
-    skill.add_argument("--install", type=Path, metavar="SKILLS_DIR",
-                       help="Create SKILLS_DIR/rangers/SKILL.md without overwriting edits")
+    mode = skill.add_mutually_exclusive_group()
+    mode.add_argument("--topic", help="Print one reference guide by filename without .md")
+    mode.add_argument("--install", type=Path, metavar="SKILLS_DIR",
+                       help="Install the skill and reference guides without overwriting edits")
     api = commands.add_parser("api", help="Inspect installed public call signatures")
     api.add_argument("name", nargs="?", help="For example Harness.run or evaluate")
     api.add_argument("--json", action="store_true", help="Return machine-readable signatures")
     demo = commands.add_parser("demo", help="Run an offline repair in a temporary directory")
     mode = demo.add_mutually_exclusive_group()
     mode.add_argument("--trace", type=Path, help="Write a trace to a new file")
+    mode.add_argument("--live", action="store_true", help="Watch an offline workflow retry and verify")
     mode.add_argument("--source", action="store_true", help="Print runnable Python instead")
     doctor = commands.add_parser("doctor", help="Check offline tools and optional backend executables")
     doctor.add_argument("--backend", choices=["codex", "opencode"])
@@ -114,6 +125,9 @@ def _dispatch(args, parser):
     elif args.command == "api":
         _api(args, parser)
     elif args.command == "demo":
+        if args.live:
+            from .recipes.live import main as run_live
+            return run_live()
         if args.source:
             print(_guide.source("demo"), end="")
         else:

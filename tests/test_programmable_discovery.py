@@ -152,3 +152,28 @@ def test_preflight_matches_runtime_admission_and_preserves_fixture(tmp_path):
         assert result.metrics.plan_hash == report["plan_hash"]
         assert report["first_call_blocked_by"] == (["max_cost"] if limit < 0.25 else [])
         assert result.attempts == (0 if report["first_call_blocked_by"] else 1)
+
+
+def test_nested_skill_install_topics_and_starter(tmp_path):
+    import re
+
+    cli("skill", "--install", tmp_path)
+    root = tmp_path / "rangers"
+    starter = tmp_path / "starter"
+    cli("init", starter)
+    links = re.findall(r"\]\((references/[a-z]+\.md)\)", (root / "SKILL.md").read_text())
+    assert set(links) == {f"references/{name}.md" for name in
+                          ("harness", "decisions", "workflows", "evaluation")}
+    for link in links:
+        text = (root / link).read_text(encoding="utf-8")
+        assert text == cli("skill", "--topic", Path(link).stem).stdout
+        assert text == (starter / link).read_text(encoding="utf-8")
+        for code in re.findall(r"```python\n(.*?)```", text, re.S):
+            exec(code, {})
+    assert cli("skill", "--topic", "../demo", check=False).returncode == 2
+    edited = root / links[-1]
+    edited.write_text("custom")
+    (root / "SKILL.md").unlink()
+    assert cli("skill", "--install", tmp_path, check=False).returncode == 2
+    assert edited.read_text() == "custom"
+    assert not (root / "SKILL.md").exists()

@@ -12,6 +12,7 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
+from ._live import live
 from .experiment import Agent, Budget, Goal, Meter, attach_metrics
 from .results import RangerTimeout, Result
 
@@ -215,20 +216,26 @@ class Harness:
         return Meter(agent._worker(), agent, bound.plan(), "").preflight()
 
     def run(self, agent: _Worker | Agent, goal: Goal | None = None, *,
-            log_path: str | Path | None = None,
+            log_path: str | Path | None = None, pretty: bool | None = None,
             after_first_goal: Callable[[], object] | None = None) -> Result:
         """Run a worker and optionally append a prompt-free JSONL record."""
         if after_first_goal is not None and not callable(after_first_goal):
             raise TypeError("after_first_goal must be callable")
-        if goal is not None:
-            return self.for_goal(goal).run(agent, log_path=log_path, after_first_goal=after_first_goal)
-        self._require_plan()
+        bound = self.for_goal(goal) if goal is not None else self
+        bound._require_plan()
+        if pretty is None:
+            pretty = getattr(agent, "pretty", True)
+        group = (bound._version or "Harness", getattr(agent, "model", None) or "worker", bound.plan())
+        with live("Harness", pretty, [group]) as panel:
+            return bound._execute(agent, log_path, after_first_goal, panel)
+
+    def _execute(self, agent, log_path, after_first_goal, panel):
         definition = agent if isinstance(agent, Agent) else None
         worker = definition._worker() if definition else agent
         state = HarnessState(self, live=True)
         meter = Meter(worker, definition, self.plan(), state._run_id)
         try:
-            self._drive(worker, state, meter, after_first_goal)
+            self._drive(worker, state, meter, after_first_goal, panel)
         except Exception as exc:
             metrics = meter.summary(False, monotonic() - state._started, type(exc).__name__)
             exc.metrics = metrics
@@ -239,6 +246,8 @@ class Harness:
                     logger.exception("Could not save failure metrics")
             raise
         result = state.result
+        if panel:
+            panel.finish(result)
         metrics = meter.summary(result.achieved, result._elapsed_seconds, result.get("stop_reason"))
         attach_metrics(result, metrics)
         result.trace = self.trace(result)
@@ -246,7 +255,7 @@ class Harness:
             _append_metrics(log_path, metrics)
         return result
 
-    def _drive(self, worker, state, meter, after_first_goal):
+    def _drive(self, worker, state, meter, after_first_goal, panel):
         while (request := state.next_action()) is not None:
             if request["kind"] == "goal" and not meter.permits():
                 state.advance(dict(request, kind="cost_limit"))
@@ -263,6 +272,8 @@ class Harness:
                     remaining <= worker_timeout
                 )
                 options["timeout"] = remaining if deadline_limited else worker_timeout
+            if panel:
+                panel.begin(request)
             started = monotonic()
             try:
                 if request["kind"] == "gate":
@@ -276,12 +287,16 @@ class Harness:
                     event = {**request, "report": report}
             except Exception as exc:
                 meter.observe(request, monotonic() - started, {}, error=type(exc).__name__)
+                if panel:
+                    panel.observe(meter.actions[-1])
                 if not isinstance(exc, RangerTimeout) or (not deadline_limited and not state._expired()):
                     raise
                 state._record_deadline(started=True)
                 break
             meter.observe(request, monotonic() - started, getattr(worker, "last", {}),
                           code=event.get("code"))
+            if panel:
+                panel.observe(meter.actions[-1])
             state.advance(event)
             if request["kind"] == "goal" and after_first_goal is not None:
                 after_first_goal()

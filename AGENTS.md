@@ -8,7 +8,7 @@ two independent APIs in one distribution.
   `python3 -m rangers demo` offline and `python3 -m rangers api --json`
   to inspect this checkout's signatures.
 - `import ranger` uses callable steps, async workflows, safety rails and run
-  logs. Read [SKILL.md](SKILL.md) and [docs/API.md](docs/API.md).
+  logs. Read [docs/CALLABLE.md](docs/CALLABLE.md) and [docs/API.md](docs/API.md).
 
 Run `python3 -m pytest -q` for the offline suite. When adding tests, update
 the collected count in `docs/ARCHITECTURE.md` from

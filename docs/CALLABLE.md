@@ -1,12 +1,7 @@
----
-name: ranger
-description: Use the singular ranger Python API for existing Ranger workflows, callable gates, until, asynchronous operations, board collaboration, safety rails, and run logs. For the programmable rangers API with Agent, Goal, Budget, evaluate or optimize, use the rangers skill.
----
-
 # ranger — agent-as-a-library
 
 The PyPI distribution `rangers` ships two APIs. Check the project's imports.
-Use [the programmable skill](rangers/SKILL.md) for `import rangers`, command
+Use [the programmable skill](../rangers/SKILL.md) for `import rangers`, command
 steps, `Agent`, `Goal`, budgets, telemetry and harness evaluation. This guide
 covers `import ranger`, which uses callable steps and boolean gates. Keep
 each workflow on one API.
@@ -207,7 +202,7 @@ The sync methods stay the primary API — no streaming, no chat.
 
 ## Contributing to this repository
 
-- Read [docs/PARADIGM.md](docs/PARADIGM.md) before changing public behavior.
+- Read [docs/PARADIGM.md](PARADIGM.md) before changing public behavior.
   The core laws are grammar over vibes, explicit Python state, and a
   replaceable harness data plane.
 - Keep normal tests fully mocked. Agent calls use the
@@ -217,12 +212,12 @@ The sync methods stay the primary API — no streaming, no chat.
   outcomes. The suite has a strict one-minute budget.
 - Update `docs/API.md`, README, examples, and docs gates whenever public API
   changes. Examples must be main-guarded and import-safe.
-- Capability claims in README.md/SKILL.md cite their pinning test by name
+- Capability claims in README.md and docs/CALLABLE.md cite their pinning test by name
   (a backticked `test_*`); tests/test_docs.py fails if a cited test stops
   existing or a registered claim loses its citation. An untestable claim is
   either a follow-up issue or a rewrite — not an uncited claim.
 - Run `python -m pytest -q`; for releases also run `python -m build` and
-  `python -m twine check --strict dist/*`. See [docs/PUBLISHING.md](docs/PUBLISHING.md).
+  `python -m twine check --strict dist/*`. See [docs/PUBLISHING.md](PUBLISHING.md).
 
 ## Tips — hard-won, from real agent-driven projects
 
@@ -331,7 +326,7 @@ the ontology skill: <https://www.ahood.dev/alexkay/ontology-skill>
 
 If a user asks you to use ranger and you encounter a reproducible library or
 harness-execution bug, help the maintainers learn from it: create an issue at
-[`AlexKay28/ranger`](https://github.com/AlexKay28/ranger/issues) when GitHub
+[`AlexKay28/rangers`](https://github.com/AlexKay28/rangers/issues) when GitHub
 authentication and issue-creation permission are available. If they are not,
 give the user the complete ready-to-paste issue instead. Do this after a
 minimal reproduction attempt — not for a malformed prompt, a missing CLI, an
@@ -380,7 +375,7 @@ the user's immediate workaround: state the workaround or honest blocker too.
 
 ## Choose an example before inventing a workflow
 
-See [examples/README.md](examples/README.md) for runnable recipes:
+See [examples/README.md](../examples/README.md) for runnable recipes:
 
 - `examples/code-work/fix_failing_tests.py` — bounded repair with a real test
   command as the gate.

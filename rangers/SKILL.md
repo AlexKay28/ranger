@@ -1,40 +1,51 @@
 ---
 name: rangers
-description: Build and test Python workflows using the programmable rangers package. Use for Decider, Agent, AgentBundle, Goal, Harness, Step, Workflow, Job, verification gates, replay, cost telemetry, evaluate, or optimize. Existing singular ranger workflows use a separate API.
+description: Build, debug and evaluate Python agent harnesses with Ranger (import rangers). Use when programming Agent and Goal workflows, routing decisions with Decider, checking repairs with shell gates, transferring a strategy between models, or measuring cost per verified success. Also use to distinguish existing import ranger code from the programmable API.
 ---
 
-# Program a verified agent workflow
+# Program a verified Ranger workflow
 
-Check the project's imports first. The distribution `rangers` ships two
-distinct APIs. Use `from rangers import ...` for the workflow below.
-Keep existing `from ranger import ...` code on the singular API unless
-migration is requested. Its steps take callables and its gate returns a bool.
+Read the project's imports and tests before writing code. The PyPI distribution
+`rangers` includes two Python APIs. Use `from rangers import ...` for the
+examples here. Preserve existing `import ranger` workflows unless migration
+is requested. They use callable steps and boolean gates. For that API, see
+[the callable reference](https://github.com/AlexKay28/rangers/blob/main/docs/API.md).
 
-## Get a working starting point
+## Choose the guide for the task
 
-Use the project's Python interpreter. From this checkout or a wheel that
-includes the CLI, run these offline commands.
+| Goal | Read | Runnable source |
+| --- | --- | --- |
+| Build a bounded repair or debug a gate | [Harnesses and checks](references/harness.md) | `python -m rangers demo --source` |
+| Select workers or route ambiguous cases | [Decisions and backends](references/decisions.md) | `python -m rangers examples decider` |
+| Coordinate jobs and resume from saved files | [Workflows and persistence](references/workflows.md) | `python -m rangers examples workflow` |
+| Compare models, analyze failures or reduce cost | [Evaluation and telemetry](references/evaluation.md) | `python -m rangers examples harness_transfer` |
 
-- `python -m rangers demo` runs a scripted repair with real shell checks in a temporary directory.
-- `python -m rangers demo --source` prints the runnable Python to adapt.
-- `python -m rangers api Harness.run` shows the installed signature and docstring.
-- `python -m rangers api --json` lists public entry points and signatures.
+If reading printed instructions without the adjacent files, try
+`python -m rangers skill --topic harness` with the guide's filename stem.
+Older installations can print example source with the commands above.
 
-Use `python -m rangers init DIR` to create a new project with passing and
-failing fixtures. Run `python -m unittest -v` there. For model transfer,
-read `python -m rangers examples harness_transfer`. Use `doctor --backend codex`
-or `doctor --backend opencode` to check executable availability before live use.
-Inspect a saved trace or metrics log with `python -m rangers explain FILE --json`.
+## Check the environment
 
-On 0.13.0, use `python -c "import inspect, rangers as r; print(r.__version__, inspect.signature(r.Harness.run))"` instead.
+- Use the project's interpreter. Run `python -m rangers api Harness.run` or
+  `python -m rangers api --json` to see which signatures are installed.
+  The CLI arrived in 0.14.0 and Decider in 0.15.0. On earlier versions use
+  `python -c "import inspect, rangers as r; print(r.__version__, inspect.signature(r.Harness.run))"`.
+- Run `python -m rangers demo` for an offline repair. For a new project,
+  `python -m rangers init DIR` creates an editable example with tests.
+  Run `python -m unittest -v` in that directory.
+- Before a live run check `python -m rangers doctor --backend codex` or
+  `--backend opencode`. This checks executables only. Confirm the model ID,
+  workspace, permissions and spending limits separately.
 
-## Choose a workflow
+## Start with the acceptance test
 
-- For model routing, use `Decider.decide(question, options, evidence=...)` and branch on `.choice`. Keep gates independent and count decision costs separately. See `python -m rangers examples decider`.
-- For one local command, use `Ranger().gate(command)`. Inspect `.ok`, `.code` and `.output`. A timeout has `code=None`. A model's `check()` is a judgment.
-- For one repair, use `Ranger(cwd=project).loop(instruction, gate=command, max_iter=2)`.
-- For a reusable method, separate worker configuration, goal and budget as below. For ordered subtasks use `Harness(Step(name, instruction, command, max_iter=2), ..., final_checks=[...])`.
-- For comparisons use `evaluate(harnesses, tasks, agents=agents)`. Each task needs an instruction, checks and an independent `verify(path) -> bool`. Give each scripted run a fresh backend via an agent factory. Keep holdout cases out of `optimize` proposals.
+Pick a repeatable, host-controlled command. Demonstrate that it rejects a
+known bad result and accepts a correct one. Keep checks outside worker write
+access when their integrity matters. Gates run on the host even when the
+worker is scripted. Never turn untrusted model output into a command.
+
+This function uses live Codex when the initial check fails. For offline
+development substitute a fresh ScriptedBackend as shown in the harness guide.
 
 ```python
 from rangers import Agent, Budget, Goal, Harness
@@ -48,24 +59,10 @@ def repair(project, model, command):
     return plan.run(worker, goal)
 ```
 
-## Reuse a worker across tasks
+## Report what happened
 
-- Read `python -m rangers examples workflow` for a complete two-worker example.
-- Use `AgentBundle` for a portable agent and Markdown skills. Bind local
-  paths and fixtures with `.bind()`. Use `discover_backends()` to inspect PATH.
-- Use `Goal.save()` and `Goal.load()` for trusted objectives. Review shell
-  checks before running. Every invocation gets a fresh budget.
-- Use `Workflow(Job(...), ...)` for dependencies. Inspect `.blocked` and
-  `.checks` as well as `.runs`. A later edit may invalidate an earlier job.
-
-## Verify and report
-
-Before switching workers, compare `plan.preflight(worker, goal)` for each Agent.
-Check `plan_hash`, `first_call_blocked_by`, `cost_priority` and `warnings`.
-Use `python -m rangers examples preflight` for runnable source.
-
-1. Choose a trusted, repeatable command that fails on a known bad result and passes on a good one. Gates run on the host. Never construct commands from unchecked model output.
-2. Start offline. `ScriptedBackend` replaces inference only. Live calls require a configured backend CLI, can edit files and may cost money. A system prompt cannot enforce filesystem restrictions.
-3. Inspect `run.achieved`, `run.failed_step`, `run.get("stop_reason")` and `run.events[-1]`. A green initial gate needs zero goals. Propagate a failed result to the caller. Handle `RangerError` separately.
-4. Report `run.attempts`, `run.duration`, `run.cost_usd` and `run.metrics.cost_source`. Unknown cost is not zero. A USD cap needs both `Budget(max_cost=..., max_call_cost=...)` values. It controls dispatch, not provider billing.
-5. Save `run.metrics` for analysis. Treat `run.trace` as private. Replay checks recorded decisions. Re-run the gates to verify current files.
+Read `run.achieved` before using the output. Report the failed step and
+stop reason when present, worker attempts, duration, cost and cost source.
+Distinguish a successful initial check from a successful repair. Keep raw
+traces private. A replay describes recorded events. Recheck the current
+workspace before claiming it still passes.
