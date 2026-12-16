@@ -67,6 +67,8 @@ def _skill(args, parser):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command")
+    mcp = commands.add_parser("mcp", help="Serve trusted session factories over stdio")
+    mcp.add_argument("registry", metavar="MODULE:NAME", help="Installed Python registry dictionary")
     skill = commands.add_parser("skill", help="Print or explicitly install the bundled SKILL.md")
     mode = skill.add_mutually_exclusive_group()
     mode.add_argument("--topic", help="Print one reference guide by filename without .md")
@@ -100,6 +102,10 @@ def main():
 
 
 def _dispatch(args, parser):
+    if args.command == "mcp":
+        import asyncio
+        from ._mcp import serve
+        return asyncio.run(serve(args.registry))
     if args.command == "doctor":
         return _guide.doctor(args)
     if args.command == "init":

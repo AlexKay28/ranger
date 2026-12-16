@@ -79,3 +79,10 @@ They deliberately use **only shipped API**, documented in
 Importing any example is side-effect-free (agent runs live behind
 `if __name__ == "__main__"`), which is how the test suite can import-check
 them without spawning opencode.
+
+### Supervise an invoice repair offline
+
+Run `python3 -m rangers.recipes.supervised --output plain` and follow
+the checker feedback through a failed draft and verified second attempt.
+Use `--output jsonl` for events on stderr. Read the
+[source](../rangers/recipes/supervised.py) and [Codex setup](../docs/PROGRAMMABLE.md#supervise-a-running-agent).

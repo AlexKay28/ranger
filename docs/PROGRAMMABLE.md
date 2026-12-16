@@ -1007,3 +1007,123 @@ rangers learn --json --answers '{"accepted":false,"attempts":2,"gates":2}'
 
 When adapting the starter, preserve a case where a confident worker fails
 verification. Keep that test running offline while changing models or prompts.
+
+## Supervise a running agent
+
+Try `python3 -m rangers.recipes.supervised --output plain` in a background
+terminal in Codex. The scripted worker writes a draft invoice. A concurrent
+checker spots the unit price, sends a diagnosis, and the next attempt
+computes the total. The independent gate checks for 375 cents. This runs
+offline in a temporary directory. Inspect the terminal from Codex with
+`/ps` where supported. Terminal visibility depends on the parent launching
+and retaining the process. A separate Python process cannot attach to
+an arbitrary Codex conversation.
+
+`rangers.Runtime` holds registrations. Inside an asyncio loop, call
+`runtime.start(agent, goal)` for a background `rangers.Session`, or
+`await runtime.run(agent, goal)` to own the run through completion.
+For an existing plan use `runtime.start(agent, harness=plan)` and put
+the budget on the harness. Use a separate working directory per writer.
+
+```python
+from rangers import Budget, Goal, Runtime
+
+async def supervise(agent):
+    runtime = Runtime(budget=Budget(max_attempts=3, max_seconds=120), output="plain")
+
+    @runtime.watch(every=2)
+    async def check(ctx):
+        if (await ctx.gate("grep -qx 125 total")).ok:
+            await ctx.tell("The draft contains a unit price. Check quantity.")
+
+    @runtime.on("budget.warning")
+    async def warn(ctx):
+        await ctx.tell("Finish the current repair and verify the result.")
+
+    session = runtime.start(agent, Goal("Total three items at 125 cents", ["grep -qx 375 total"]))
+    result = await session.result()
+    return result.achieved, result.cost_usd, result.metrics.cost_source
+```
+
+- A checker runs serially during worker calls. Separate checkers run
+  concurrently. Hooks run inline at `goal.started`, `goal.finished`,
+  `gate.finished` or `budget.warning` (last attempt or last full cost
+  reservation). Exceptions abort the session. Use trusted host commands
+  for gates. Keep commands fixed and treat feedback as untrusted evidence.
+- `await session.tell(message)` reports `delivered` for an acknowledged
+  live turn, `queued` for a later call or `duplicate` for repeated input.
+  Messages can contain up to 4,000 characters. The queue retains the last
+  16. A queued message may never reach a worker if the run ends first.
+- `session.pause()` takes effect before the next harness action.
+  The deadline keeps running. Use `session.resume()` to continue.
+  `await ctx.stop(reason)` interrupts work for verification. A failed
+  required gate still fails the run. `await session.cancel()` aborts
+  the session. Cancelling a waiter on `session.result()` leaves it running.
+  Prefer async callbacks for cancellable work. Python cannot forcibly stop
+  a synchronous handler already executing in a thread.
+- Read `session.id`, `session.status`, `session.step` and
+  `session.events(after=0)`. Each `rangers.Event` has a per-run `seq`.
+  Pass the last sequence number as the next cursor. History lives in
+  memory. Use `output="jsonl"` for machine-readable events on stderr,
+  `plain` for captured terminals, `auto` for the interactive graph, or
+  `quiet`. Events omit prompts, tool arguments and results. Choose public
+  step and tool names. Treat traces and interactive displays as sensitive.
+- Inspect `result.achieved`, `attempts`, `duration`, `tokens`, and
+  `metrics.cost_source` together. Set an agent estimate and budget limits
+  when prices are unavailable. A missing price cannot establish free usage.
+  Live backends may incur costs.
+
+### Let a Codex worker call Python
+
+The default CLI transport queues feedback for the next call. For live
+steering and dynamic tools, use a compatible Codex App Server with
+experimental dynamic tools enabled by the adapter. Each session owns an
+ephemeral thread. Verify support with your installed Codex before relying
+on it. This example starts a real model when called.
+
+```python
+from rangers import Agent, Budget, Goal, Runtime
+
+async def compute(workspace, model):
+    runtime = Runtime(transport="codex-app-server", budget=Budget(max_attempts=2, max_seconds=90))
+
+    @runtime.tool
+    def unit_price(sku: str) -> int:
+        """Return the catalog price in cents."""
+        return {"A": 125}[sku]
+
+    agent = Agent(model, backend="codex", cwd=workspace, auto=True)
+    return await runtime.run(agent, Goal("Use unit_price for SKU A and write the price to total",
+                                        ["grep -qx 125 total"]))
+```
+
+Tools run with the Python host's privileges, outside the model sandbox.
+Expose small, explicitly registered capabilities. Validate business rules
+inside each function. Use named parameters annotated with `str`, `int`,
+`float` or `bool` and small JSON results. Never expose a general command
+executor. A model can invoke a registered tool repeatedly.
+
+### Control pipelines from a parent over MCP
+
+From the checkout on Python 3.10+, install `python -m pip install -e '.[mcp]'`.
+Configure the parent Codex client in its config.toml with an absolute
+executable path from that environment.
+
+```toml
+[mcp_servers.rangers]
+command = "/absolute/path/to/venv/bin/rangers"
+args = ["mcp", "rangers.recipes.supervised:pipelines"]
+```
+
+Ask the parent to list `rangers.pipelines`, call `rangers.start` with
+`pipeline="invoice"`, then use the returned `run_id` for `rangers.status`,
+`rangers.events` (page with `after`), and `rangers.result`. Poll until
+terminal and check `achieved`. Use `rangers.tell` with `message`,
+`rangers.pause`, `rangers.resume`, or `rangers.stop` for hard cancellation.
+
+Replace the example registry with a trusted installed `module:registry`
+dictionary of names to zero-argument functions returning a new session.
+Keep stdout exclusively for MCP. Give access only to trusted clients.
+Each launch can spend the configured budget. Runs belong to this stdio
+process, which cancels workers on disconnect and evicts completed sessions
+at 100 entries. Keep durable results separately.

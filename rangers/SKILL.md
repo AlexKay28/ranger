@@ -18,6 +18,7 @@ is requested. They use callable steps and boolean gates. For that API, see
 | Build a bounded repair or debug a gate | [Harnesses and checks](references/harness.md) | `python -m rangers demo --source` |
 | Select workers or route ambiguous cases | [Decisions and backends](references/decisions.md) | `python -m rangers examples decider` |
 | Coordinate jobs and resume from saved files | [Workflows and persistence](references/workflows.md) | `python -m rangers examples workflow` |
+| Supervise a running worker or connect Codex | [Live checkers and MCP](references/workflows.md) | `python -m rangers examples supervised` |
 | Compare models, analyze failures or reduce cost | [Evaluation and telemetry](references/evaluation.md) | `python -m rangers examples harness_transfer` |
 
 If reading printed instructions without the adjacent files, try

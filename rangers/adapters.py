@@ -330,12 +330,31 @@ class ScriptedBackend:
         self._responses = deque(responses)
         self.prompts: list[str] = []
 
-    def respond(self, prompt: str) -> str:
+    def _next(self, prompt):
         if not self._responses:
             raise RangerHarnessError("ScriptedBackend has no remaining responses")
         self.prompts.append(prompt)
-        response = self._responses.popleft()
-        answer = response(prompt) if callable(response) else response
+        return self._responses.popleft()
+
+    async def respond_async(self, prompt: str) -> str:
+        """Allow async scripted callbacks for cooperative runtime fixtures."""
+        import asyncio
+        import inspect
+        response = self._next(prompt)
+        if inspect.iscoroutinefunction(response):
+            answer = await response(prompt)
+        elif callable(response):
+            answer = await asyncio.to_thread(response, prompt)
+        else:
+            answer = response
+        return self._validate(answer)
+
+    def respond(self, prompt: str) -> str:
+        response = self._next(prompt)
+        return self._validate(response(prompt) if callable(response) else response)
+
+    @staticmethod
+    def _validate(answer):
         if not isinstance(answer, str):
             raise RangerProtocolError("ScriptedBackend responses must be strings")
         return answer

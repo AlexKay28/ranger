@@ -53,3 +53,19 @@ there is a campaign-wide cap.
 
 Run `python -m rangers.recipes.workflow` to see the second session skip
 both worker calls after the existing artifacts pass.
+
+## Supervise work in progress
+
+Run `python -m rangers.recipes.supervised --output plain` offline first.
+Use `Runtime.start(agent, goal)` inside an event loop, retain the session,
+and inspect `await session.result()` for verified success and cost.
+Register async checkers with `@runtime.watch(every=2)`. Use fixed host
+checks via `await ctx.gate(command)`, then `await ctx.tell(observation)`.
+CLI feedback waits for a future call. Use `transport="codex-app-server"`
+for live steering and typed `@runtime.tool` functions. These run with host
+privileges. Keep the final gate independent of the worker and checker.
+
+With the MCP extra installed, configure the parent to launch
+`rangers mcp rangers.recipes.supervised:pipelines`. Start the registered
+invoice pipeline, save its run ID, page through events by cursor and poll
+the result. Stop cancels the run. See the [integration guide](https://github.com/AlexKay28/rangers/blob/main/docs/PROGRAMMABLE.md#supervise-a-running-agent).

@@ -60,6 +60,14 @@ jobs:
           (cd starter && python -m unittest -v)
           /tmp/rangers-wheel/bin/python -I -c "import ranger, rangers; assert rangers.Ranger(backend=rangers.ScriptedBackend(['YES'])).check('ready'); assert rangers.__version__ == ranger.__version__ == '$VER'"
 
+      - name: Exercise MCP from the installed wheel
+        run: |
+          /tmp/rangers-wheel/bin/python -m pip install "mcp>=1.12,<2" pytest
+          work=$(mktemp -d)
+          cp tests/test_supervision_mcp.py "$work/"
+          cd "$work"
+          /tmp/rangers-wheel/bin/python -m pytest -q test_supervision_mcp.py
+
   gates:
     name: Quality gates (pcina budgets + radon MI)
     runs-on: ubuntu-latest

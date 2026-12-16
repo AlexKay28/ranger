@@ -36,6 +36,7 @@ Repository = "https://github.com/AlexKay28/rangers"
 Issues = "https://github.com/AlexKay28/rangers/issues"
 
 [project.optional-dependencies]
+mcp = ["mcp>=1.12,<2"]
 dev = ["build>=1.2", "pytest", "twine>=6.0"]
 
 [build-system]

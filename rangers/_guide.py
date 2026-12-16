@@ -10,6 +10,7 @@ from . import __version__, discover_backends
 from .demo import run_repair
 
 RECIPES = {
+    "supervised": "Watch a checker diagnose a live worker and queue feedback for repair.",
     "live": "Watch a two-worker graph recover from a failed check in a terminal.",
     "decider": "Route a failed check to a worker using a separate decision model.",
     "workflow": "Save a goal and agent bundle, then run dependent workers twice.",

@@ -434,6 +434,14 @@ class HarnessState:
         if self._request is None:
             raise ValueError("Unexpected extra replay events")
         index = len(self._events)
+        if type(event) is dict and event.get("kind") == "host_stop":
+            if (self._request["kind"] != "goal" or type(event.get("attempt")) is not int
+                    or event != dict(self._request, kind="host_stop")):
+                raise ValueError("Invalid host stop event")
+            self._events.append(dict(event))
+            self._actions.close()
+            self._finish(event["step"], "host_stop")
+            return
         if type(event) is dict and event.get("kind") == "cost_limit":
             if (self._request["kind"] != "goal" or not self._harness._budget
                     or self._harness._budget.max_cost is None or type(event.get("attempt")) is not int

@@ -3,6 +3,8 @@
 Ranger is a Python framework for building agents and the harnesses they
 work in. Encode a problem-solving method once, run it with different
 models, and compare the cost of independently verified outcomes.
+**Supervise a worker from this checkout.** Run `python3 -m rangers.recipes.supervised --output plain` to watch a checker diagnose a draft and verify the repair offline. [Connect a parent agent, register Python tools and stream progress](docs/PROGRAMMABLE.md#supervise-a-running-agent).
+
 
 **Design with a powerful model. Test whether a lighter one can do the work.**
 Run `python3 -m examples.harness_transfer` from this checkout for a fully

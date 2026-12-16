@@ -18,6 +18,8 @@ def _replay(trace):
 def _advice(achieved, reason, last):
     if achieved:
         return "Recorded checks passed. Verify on held-out tasks before changing models."
+    if reason == "host_stop":
+        return "The host stopped further work and the required checks still failed."
     if reason == "max_cost":
         return "Check the remaining budget and the amount reserved per call."
     if reason == "total_timeout":

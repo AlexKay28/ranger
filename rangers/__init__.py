@@ -52,6 +52,7 @@ from .results import (Result, RangerError, RangerHarnessError, RangerProtocolErr
                       RangerTimeout, _GateResult)
 from .terminal import _Spinner
 from .workflow import Job, Workflow
+from .runtime import Runtime, Session, Event
 
 __all__ = ["Ranger", "Result", "RangerError", "RangerTimeout", "RangerHarnessError",
            "DEFAULT_MODEL", "register_backend", "backends", "default", "ask", "do",
@@ -59,7 +60,7 @@ __all__ = ["Ranger", "Result", "RangerError", "RangerTimeout", "RangerHarnessErr
            "summarize", "goal", "loop", "Harness", "Step",
            "ScriptedBackend", "RangerProtocolError", "evaluate",
            "Agent", "Budget", "Goal", "Pricing", "optimize",
-           "AgentBundle", "Decider", "Job", "Workflow", "discover_backends", "progress"]
+           "AgentBundle", "Decider", "Job", "Workflow", "discover_backends", "progress", "Runtime", "Session", "Event"]
 
 # The module-level verbs make the common one-agent script case read like
 # ordinary Python. Assign `rangers.default` to a configured Ranger to replace it.
