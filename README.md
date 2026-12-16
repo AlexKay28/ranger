@@ -3,15 +3,15 @@
 Ranger is a Python framework for building agents and the harnesses they
 work in. Encode a problem-solving method once, run it with different
 models, and compare the cost of independently verified outcomes.
-**Supervise a worker from this checkout.** Run `python3 -m rangers.recipes.supervised --output plain` to watch a checker diagnose a draft and verify the repair offline. [Connect a parent agent, register Python tools and stream progress](docs/PROGRAMMABLE.md#supervise-a-running-agent).
+**Supervise a worker with rangers 0.17.0.** Run `python3 -m rangers.recipes.supervised --output plain` to watch a checker diagnose a draft and verify the repair offline. [Connect a parent agent, register Python tools and stream progress](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md#supervise-a-running-agent).
 
 
 **Design with a powerful model. Test whether a lighter one can do the work.**
 Run `python3 -m examples.harness_transfer` from this checkout for a fully
 offline experiment with scripted workers, synthetic prices and a held-out
-task. [Build an agent system and measure its results](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
+task. [Build an agent system and measure its results](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md#agent-systems-goals-and-telemetry).
 
-**Programmable harness preview** · [Methodology](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/METHODOLOGY.md) · [API](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/PROGRAMMABLE.md) · [Offline examples](https://github.com/AlexKay28/rangers/blob/v0.16.0/examples/PROGRAMMABLE.md)
+**Programmable harness preview** · [Methodology](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/METHODOLOGY.md) · [API](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md) · [Offline examples](https://github.com/AlexKay28/rangers/blob/v0.17.0/examples/PROGRAMMABLE.md)
 
 From this checkout, try `python3 -m examples.compare_harnesses`. Use
 `import rangers` for command-based steps, final checks, replay, and evaluation.
@@ -33,20 +33,20 @@ reviewed against.
 
 ### Choose the next action with Decider
 
-In rangers 0.15.0, a [Decider](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/PROGRAMMABLE.md#decide-which-action-to-take)
+In rangers 0.15.0, a [Decider](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md#decide-which-action-to-take)
 can select one of your allowed actions. Python handles dispatch and verification.
 Run `python3 -m rangers.recipes.decider` offline to see a scripted decision
 model route an invoice discrepancy to a worker and track each cost separately.
 
 ### Watch the workflow run
 
-![Live terminal recording of a failed check, worker retry and verified receipt](https://raw.githubusercontent.com/AlexKay28/rangers/v0.16.0/docs/live.gif)
+![Live terminal recording of a failed check, worker retry and verified receipt](https://raw.githubusercontent.com/AlexKay28/rangers/v0.17.0/docs/live.gif)
 
 Run `python -m rangers demo --live` in a terminal with rangers 0.16.0 or later.
 Follow the active step, retry and final checks in one panel. The example
 uses scripted workers and makes no live model calls. For your own code,
 run a programmable harness as usual or pass `pretty=False` to silence it.
-See [live progress](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/PROGRAMMABLE.md#live-progress-ui) for tool activity,
+See [live progress](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md#live-progress-ui) for tool activity,
 optional public messages and cost reporting.
 
 ### Run a workflow across sessions
@@ -54,12 +54,12 @@ optional public messages and cost reporting.
 Try `python3 -m rangers.recipes.workflow` offline. Two workers calculate an
 invoice and produce a receipt. A fresh session reloads the same bundle and
 goal, verifies the files and spends zero worker calls.
-[Portable agents and dependent jobs](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/PROGRAMMABLE.md#portable-agents-and-persistent-goals)
+[Portable agents and dependent jobs](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md#portable-agents-and-persistent-goals)
 
 ### Give your coding agent a working example
 
-For `import rangers`, point the agent to [the programmable skill](https://github.com/AlexKay28/rangers/blob/v0.16.0/rangers/SKILL.md).
-For existing `import ranger` projects, use [the callable API guide](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/CALLABLE.md).
+For `import rangers`, point the agent to [the programmable skill](https://github.com/AlexKay28/rangers/blob/v0.17.0/rangers/SKILL.md).
+For existing `import ranger` projects, use [the callable API guide](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/CALLABLE.md).
 With rangers 0.14.0 or later, try these commands without credentials.
 
 ```bash
@@ -85,12 +85,12 @@ rangers explain run.json --json
 rangers learn
 ```
 
-All of these work offline. See [the agent index](https://github.com/AlexKay28/rangers/blob/v0.16.0/llms.txt) and
-[CLI guide](https://github.com/AlexKay28/rangers/blob/v0.16.0/docs/PROGRAMMABLE.md#offline-onboarding) for machine-readable options.
+All of these work offline. See [the agent index](https://github.com/AlexKay28/rangers/blob/v0.17.0/llms.txt) and
+[CLI guide](https://github.com/AlexKay28/rangers/blob/v0.17.0/docs/PROGRAMMABLE.md#offline-onboarding) for machine-readable options.
 
 To add the programmable skill to a project that uses a `.agents/skills`
 directory, run `python3 -m rangers skill --install .agents/skills` from that
-project with this build installed. Version 0.16.0 installs `rangers/SKILL.md`
+project with this build installed. Version 0.17.0 installs `rangers/SKILL.md`
 and its `references/` guides together. It preserves local edits. Installation
 is optional. For other tools, give the agent this prompt.
 

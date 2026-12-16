@@ -1,6 +1,6 @@
 ---
 name: rangers
-description: Build, debug and evaluate Python agent harnesses with Ranger (import rangers). Use when programming Agent and Goal workflows, routing decisions with Decider, checking repairs with shell gates, transferring a strategy between models, or measuring cost per verified success. Also use to distinguish existing import ranger code from the programmable API.
+description: Build, debug and evaluate Python agent harnesses with Ranger (import rangers). Use when programming Agent and Goal workflows, routing decisions with Decider, checking repairs with shell gates, transferring a strategy between models, or measuring cost per verified success. Use Runtime and Session to supervise async agents, send live checker feedback, register Python tools, stream progress, or connect Codex through App Server and MCP. Also use to distinguish existing import ranger code from the programmable API.
 ---
 
 # Program a verified Ranger workflow

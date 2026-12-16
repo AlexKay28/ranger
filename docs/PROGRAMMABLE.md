@@ -1105,7 +1105,7 @@ executor. A model can invoke a registered tool repeatedly.
 
 ### Control pipelines from a parent over MCP
 
-From the checkout on Python 3.10+, install `python -m pip install -e '.[mcp]'`.
+On Python 3.10+, install `python -m pip install 'rangers[mcp]>=0.17.0'`.
 Configure the parent Codex client in its config.toml with an absolute
 executable path from that environment.
 

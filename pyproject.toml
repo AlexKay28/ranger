@@ -1,6 +1,6 @@
 [project]
 name = "rangers"
-version = "0.16.0"
+version = "0.17.0"
 description = "Python framework for building, verifying and evaluating AI agents and their harnesses"
 readme = { file = "README.md", content-type = "text/markdown" }
 requires-python = ">=3.9"
